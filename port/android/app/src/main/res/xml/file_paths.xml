@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="external_files"
+        path="." />
+    <cache-path
+        name="performance"
+        path="performance/" />
+    <cache-path
+        name="updates"
+        path="bootstrap-update/" />
+    <cache-path
+        name="diagnostics"
+        path="diagnostics/" />
+</paths>

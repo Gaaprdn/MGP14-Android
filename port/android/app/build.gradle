@@ -1,0 +1,120 @@
+plugins {
+    id 'com.android.application'
+}
+
+def bootstrapTools = project.findProperty('bootstrapTools')
+def maliDiagnostic = project.findProperty('maliDiagnostic') == 'true'
+if (maliDiagnostic && bootstrapTools == null) {
+    throw new GradleException('maliDiagnostic requires a bootstrap build with bootstrapTools')
+}
+if (bootstrapTools != null && (project.hasProperty('prebuilt') || project.hasProperty('genDir') ||
+        project.findProperty('build60') == 'true' || (project.findProperty('abis') ?: 'arm64-v8a') != 'arm64-v8a')) {
+    throw new GradleException('bootstrapTools requires arm64-v8a and cannot be combined with prebuilt, genDir, or build60')
+}
+if (bootstrapTools != null && ['gr-build.zip', 'elf.sha256', 'game-build-keys.json'].any { !file("${bootstrapTools}/assets/${it}").isFile() }) {
+    throw new GradleException('Restage the offline kit with stage_bootstrap.py before building the bootstrap')
+}
+if (bootstrapTools != null && !file("${bootstrapTools}/jniLibs/arm64-v8a/libgrimport.so").isFile()) {
+    throw new GradleException('Restage bootstrapTools with stage_bootstrap.py to build the key-free importer')
+}
+def bootstrapSupportsCompileJobs = false
+if (bootstrapTools != null) {
+    def keys = new groovy.json.JsonSlurper().parse(file("${bootstrapTools}/assets/game-build-keys.json"))
+    def hostAbi = file('../../runtime/guest_host_abi.h').text =~ /(?m)^#define GR_GUEST_ABI_VERSION (\d+)u$/
+    if (!hostAbi.find() || keys.schema != 1 || keys.hostAbi != hostAbi.group(1).toInteger()) {
+        throw new GradleException('Restage bootstrapTools for the current guest host ABI and cache schema')
+    }
+    // Match the PC builder's check against the recipe actually bundled in the APK.
+    bootstrapSupportsCompileJobs = new java.util.zip.ZipFile(file("${bootstrapTools}/assets/gr-build.zip")).withCloseable { zip ->
+        def recipe = zip.getEntry('build_device_game.py')
+        recipe != null && zip.getInputStream(recipe).getText('UTF-8').contains('GR_PC_COMPILE_JOBS')
+    }
+}
+
+android {
+    namespace 'com.gravityport.app'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    ndkVersion '27.0.12077973'
+
+    defaultConfig {
+        applicationId (maliDiagnostic ? 'com.gravityport.app.bootstrap.malidiag'
+                : bootstrapTools == null ? 'com.gravityport.app' : 'com.gravityport.app.bootstrap')
+        buildConfigField 'boolean', 'GR_BOOTSTRAP', String.valueOf(bootstrapTools != null)
+        buildConfigField 'boolean', 'GR_BOOTSTRAP_SUPPORTS_COMPILE_JOBS', String.valueOf(bootstrapSupportsCompileJobs)
+        buildConfigField 'boolean', 'GR_MALI_DIAGNOSTIC', String.valueOf(maliDiagnostic)
+        manifestPlaceholders = [launcherLabel: maliDiagnostic ? '@string/app_name_mali_preview' : '@string/app_name']
+        minSdk 29
+        targetSdk 35
+        versionCode (maliDiagnostic ? 14 : bootstrapTools == null ? 2 : 26)
+        versionName (maliDiagnostic ? '0.3.10-mali.2' : bootstrapTools == null ? '0.2.0' : '0.4.5')
+
+        ndk {
+            // -Pabis=x86_64 (or arm64-v8a) builds one ABI only (the generated code takes a while per ABI)
+            abiFilters.addAll((project.findProperty('abis') ?: (bootstrapTools == null ? 'arm64-v8a,x86_64' : 'arm64-v8a')).split(',').collect { it.trim() })
+        }
+
+        if (!project.hasProperty('prebuilt')) {
+            externalNativeBuild {
+                cmake {
+                    cppFlags '-std=c++17'
+                    arguments '-DANDROID_STL=c++_static', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                            "-DGR_GEN_DIR=${project.findProperty('genDir') ?: 'gen'}",
+                            "-DGR_ANDROID_BUILD_60=${project.findProperty('build60') == 'true' ? 'ON' : 'OFF'}",
+                            "-DGR_ANDROID_BOOTSTRAP=${bootstrapTools == null ? 'OFF' : 'ON'}"
+                }
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            jniDebuggable true
+            if (maliDiagnostic) {
+                applicationIdSuffix '.dev'
+                manifestPlaceholders.launcherLabel = '@string/app_name_mali_dev'
+            }
+        }
+        release {
+            // The bootstrap release is signed outside Gradle with the existing update key.
+            if (bootstrapTools == null) signingConfig signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    if (project.hasProperty('prebuilt')) {
+        // dev shortcut: -Pprebuilt=<dir with <abi>/libgravityport.so> skips the (slow) CMake build in Gradle
+        sourceSets.main.jniLibs.srcDirs = [project.property('prebuilt')]
+    } else {
+        externalNativeBuild {
+            cmake {
+                path file('src/main/cpp/CMakeLists.txt')
+                version '3.31.6'
+            }
+        }
+    }
+
+    buildFeatures.buildConfig = true
+    if (bootstrapTools != null) {
+        sourceSets.main.assets.srcDirs = [file("${bootstrapTools}/assets")]
+        sourceSets.main.jniLibs.srcDirs = [file("${bootstrapTools}/jniLibs")]
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true   // custom driver hooks need files in nativeLibraryDir
+            if (bootstrapTools != null) keepDebugSymbols += ['**/*.so']
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.15.0'
+}
