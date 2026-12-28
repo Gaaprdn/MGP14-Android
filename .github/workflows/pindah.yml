@@ -29,7 +29,7 @@ jobs:
           tar -C privat --exclude=.git --exclude=.github --exclude='*.zip' -cf - . | tar -C "$src" -xf -
           # zip yang belum diekstrak di repo privat ikut dibuka (proyek penuh dulu)
           mkdir -p "$src/port"
-          ls -S privat/*.zip 2>/dev/null | while IFS= read -r z; do unzip -q -o "$z" -d "$src/port"; done
+          find privat -maxdepth 1 -name '*.zip' -printf '%s\t%p\n' | sort -rn | cut -f2- | while IFS= read -r z; do unzip -q -o "$z" -d "$src/port"; done
           test -f "$src/port/CMakeLists.txt" || { echo "Source tidak ditemukan"; exit 1; }
           test -f "$src/port/input/eboot.elf" || { echo "eboot.elf tidak ditemukan"; exit 1; }
           cp "$src/port/input/eboot.elf" "$RUNNER_TEMP/eboot.elf"
