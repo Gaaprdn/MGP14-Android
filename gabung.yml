@@ -1,0 +1,29 @@
+name: ZIP gabungan (publik + privat)
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  gabung:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: publik, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: gaaprdn/motogp14-android
+          token: ${{ secrets.PRIVATE_TOKEN }}
+          path: privat
+          persist-credentials: false
+      - name: Satukan dan kirim ke Releases privat
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir motogp14-lengkap
+          tar -C publik --exclude=.git -cf - . | tar -C motogp14-lengkap -xf -
+          tar -C privat --exclude=.git -cf - . | tar -C motogp14-lengkap -xf -
+          zip -q -r motogp14-lengkap.zip motogp14-lengkap
+          gh release create "lengkap-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" -R gaaprdn/motogp14-android \
+            --title "Source lengkap $GITHUB_RUN_NUMBER" --notes "" motogp14-lengkap.zip

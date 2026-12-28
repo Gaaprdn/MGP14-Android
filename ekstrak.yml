@@ -1,0 +1,63 @@
+name: Ekstrak ZIP
+# ATURAN WAJIB: semua file .zip (nama apa pun) diekstrak ke port/, lalu zip-nya dihapus.
+on:
+  push:
+    paths: ['**.zip', '.github/workflows/ekstrak.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ekstrak
+  cancel-in-progress: false
+jobs:
+  ekstrak:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Ekstrak, bersihkan, commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          # urutan: commit paling lama dulu; jika sama, file terbesar (proyek penuh) dulu
+          daftar=$(git ls-files '*.zip' '*.ZIP' | while IFS= read -r z; do
+            printf '%s\t%s\t%s\n' "$(git log -1 --format=%ct -- "$z")" "$(stat -c %s "$z")" "$z"
+          done | sort -t$'\t' -k1,1n -k2,2nr | cut -f3)
+          if [ -z "$daftar" ]; then echo "Tidak ada file zip."; exit 0; fi
+          mkdir -p port
+          while IFS= read -r z; do
+            echo "== $z"
+            tmp=$(mktemp -d)
+            unzip -q -o "$z" -d "$tmp"
+            # hapus otomatis file tidak penting
+            find "$tmp" -depth \( -name '__MACOSX' -o -name '__pycache__' -o -name '.git' \) -type d -exec rm -rf {} +
+            find "$tmp" \( -type l -o -name '.DS_Store' -o -name 'Thumbs.db' -o -name 'desktop.ini' \
+              -o -name '*.log' -o -name '*.tmp' -o -name '*.bak' -o -name '*.orig' -o -name '*.rej' \
+              -o -name '*.swp' -o -name '*~' -o -name '*.pyc' -o -name '*.apk' \) -delete
+            # hapus.txt (opsional): daftar path yang harus dihapus dari port/
+            if [ -f "$tmp/hapus.txt" ]; then
+              while IFS= read -r p || [ -n "$p" ]; do
+                p=${p%$'\r'}
+                case "$p" in ''|'#'*|/*|.|./|*..*) continue ;; esac
+                echo "hapus: $p"
+                rm -rf -- "port/$p"
+              done < "$tmp/hapus.txt"
+              rm "$tmp/hapus.txt"
+            fi
+            # repo publik: buang file sensitif sebelum masuk ke port/
+            find "$tmp" -type f \( -iname '*.elf' -o -iname 'eboot*' -o -iname '*.self' -o -iname '*.suprx' \
+              -o -iname '*.bin' -o -iname '*.pkg' -o -iname '*.psarc' -o -iname '*.gxp' -o -iname '*.rif' \
+              -o -iname '*.key' -o -iname 'keys_private.h' -o -iname '*.keystore' -o -iname '*.jks' \
+              -o -iname '*.grkeys' -o -iname 'zrif.txt' \) -delete
+            cp -a "$tmp"/. port/
+            rm -rf "$tmp"
+            git rm -q -- "$z"
+          done <<< "$daftar"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # -f: .gitignore proyek mengabaikan png yang diperlukan build
+          git add -A -f port
+          git commit -q -m "Ekstrak ZIP otomatis"
+          git pull --rebase
+          git push
