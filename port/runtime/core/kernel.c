@@ -111,6 +111,7 @@ uint32_t kthread_alloc_tls(void) {
     uint32_t msz = (g_eboot.tls_memsz + 15) & ~15u;
     uint32_t blk = rt_galloc(KTLS_SIZE + msz + 16, 16);
     uint32_t tp = blk + KTLS_SIZE;
+    memset(g_mem + tp, 0, msz); /* .tbss harus nol */
     if (g_eboot.tls_init && g_eboot.tls_filesz) memcpy(g_mem + tp, g_mem + g_eboot.tls_init, g_eboot.tls_filesz);
     return tp;
 }
@@ -417,6 +418,11 @@ static void k_GetFreeMemorySize(GuestCtx *c) {
 
 /* ---------------- sceClib (SceLibKernel string helpers) are in libc.c ---------------- */
 
+/* __tls_get_addr(tls_index{module, offset}): hanya modul utama yang punya TLS,
+ * bloknya disalin ke thread pointer oleh kthread_alloc_tls. */
+static void k_tls_get_addr(GuestCtx *c) { RET(c->tls + rt_r32_g(ARG(0) + 4)); }
+static void k_ld_tls_register(GuestCtx *c) { RET(0); }
+
 const RtExport rt_exports_core_kernel[] = {
     E(sceKernelCreateThread, k_CreateThread),
     E(sceKernelStartThread, k_StartThread),
@@ -438,6 +444,7 @@ const RtExport rt_exports_core_kernel[] = {
     E(sceKernelGetProcessTime, k_GetProcessTime),
     E(sceKernelGetSystemTimeWide, k_GetSystemTimeWide),
     E(sceKernelPowerTick, k_PowerTick),
+    E(__tls_get_addr, k_tls_get_addr), E(_sceLdTlsRegisterModuleInfo, k_ld_tls_register),
     E(sceKernelGetTLSAddr, k_GetTLSAddr),
     E(sceKernelCheckCallback, k_CheckCallback),
     E(sceKernelGetProcessId, k_GetProcessId),
