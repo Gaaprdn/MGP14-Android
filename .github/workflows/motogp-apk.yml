@@ -46,6 +46,7 @@ jobs:
         run: |
           mkdir -p emptymeta
           python -u recomp/main.py --elf input/eboot.elf --meta-dir emptymeta --out gen --low-memory --per-file 300 > logs/recomp.log 2>&1
+          python -u tools/cek_fungsi.py > logs/cek.log 2>&1 || true
       - name: Terjemahkan shader ke SPIR-V
         working-directory: port/shadertool
         run: |
