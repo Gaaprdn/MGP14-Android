@@ -370,6 +370,7 @@ static void k_GetProcessId(GuestCtx *c) { RET(0x10001); }
 
 /* ---------------- memblocks ---------------- */
 typedef struct { uint32_t base, size, type; char name[32]; int region; } MemBlock;
+static int32_t g_block_ids[1024]; static int g_nblock_ids;   /* for FindMemBlockByAddr */
 static void k_AllocMemBlock(GuestCtx *c) {
     /* (name, type, size, opt) */
     uint32_t type = ARG(1), size = ARG(2);
@@ -392,6 +393,7 @@ static void k_AllocMemBlock(GuestCtx *c) {
     b->size = size; b->type = type; b->region = region;
     snprintf(b->name, sizeof b->name, "%s", G2HS(ARG(0)) ? G2HS(ARG(0)) : "");
     int32_t uid = rt_uid_alloc(b, UID_MEMBLOCK);
+    { int n = __atomic_fetch_add(&g_nblock_ids, 1, __ATOMIC_SEQ_CST); if (n < 1024) g_block_ids[n] = (int32_t)uid; }
     RT_LOGI("AllocMemBlock '%s' type %08x size %x -> %08x uid %08x", b->name, type, size, b->base, (unsigned)uid);
     RET(uid);
 }
@@ -423,6 +425,31 @@ static void k_GetFreeMemorySize(GuestCtx *c) {
 static void k_tls_get_addr(GuestCtx *c) { RET(c->tls + rt_r32_g(ARG(0) + 4)); }
 static void k_ld_tls_register(GuestCtx *c) { RET(0); }
 
+static void k_FindMemBlockByAddr(GuestCtx *c) {
+    uint32_t a = ARG(0);
+    for (int i = 0; i < g_nblock_ids && i < 1024; i++) {
+        MemBlock *b = (MemBlock *)rt_uid_get(g_block_ids[i], UID_MEMBLOCK);
+        if (b && a >= b->base && a - b->base < b->size) { RET(g_block_ids[i]); return; }
+    }
+    RET(SCE_KERNEL_ERROR_ERROR);
+}
+static void k_StackChkFail(GuestCtx *c) { rt_fatal("stack smashing detected (lr=%08x)", c->r[14]); }
+static void k_GetThreadExitStatus(GuestCtx *c) {
+    KThread *t = kt_get((int32_t)ARG(0));
+    if (!t) { RET(SCE_KERNEL_ERROR_UNKNOWN_UID); return; }
+    if (t->state == 1) { RET(SCE_KERNEL_ERROR_NOT_DORMANT); return; }
+    if (ARG(1)) W32(c, ARG(1), t->exit_status);
+    RET(0);
+}
+/* system modules are replaced by the runtime: pretend the load worked */
+static void k_LoadStartModule(GuestCtx *c) {
+    static int32_t next = 0x50000000;
+    RT_LOGI("sceKernelLoadStartModule(%s) (stub)", ARG(0) ? G2HS(ARG(0)) : "");
+    if (ARG(5)) W32(c, ARG(5), 0);
+    RET(__atomic_add_fetch(&next, 1, __ATOMIC_SEQ_CST));
+}
+static void k_StopUnloadModule(GuestCtx *c) { if (ARG(5)) W32(c, ARG(5), 0); RET(0); }
+
 const RtExport rt_exports_core_kernel[] = {
     E(sceKernelCreateThread, k_CreateThread),
     E(sceKernelStartThread, k_StartThread),
@@ -452,6 +479,11 @@ const RtExport rt_exports_core_kernel[] = {
     E(sceKernelFreeMemBlock, k_FreeMemBlock),
     E(sceKernelGetMemBlockBase, k_GetMemBlockBase),
     E(sceKernelGetFreeMemorySize, k_GetFreeMemorySize),
+    E(sceKernelFindMemBlockByAddr, k_FindMemBlockByAddr),
+    E(__stack_chk_fail, k_StackChkFail),
+    E(sceKernelGetThreadExitStatus, k_GetThreadExitStatus),
+    E(sceKernelLoadStartModule, k_LoadStartModule),
+    E(sceKernelStopUnloadModule, k_StopUnloadModule),
     { 0, 0, 0 }
 };
 

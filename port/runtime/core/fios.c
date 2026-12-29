@@ -524,6 +524,35 @@ static void f_OpGetActualCount(GuestCtx *c) { FOp *o = op_get((int32_t)ARG(0)); 
 static void f_OpDelete(GuestCtx *c) { FOp *o = op_get((int32_t)ARG(0)); if (o) o->used = 0; RET(0); }
 static void f_OpCancel(GuestCtx *c) { RET(0); }
 
+static void f_DirectoryExistsSync(GuestCtx *c) {
+    Psarc *arc; const char *inner; char host[1024]; struct stat st;
+    if (resolve(G2HS(ARG(1)), &arc, &inner, host, sizeof host)) { RET(psarc_is_dir(arc, inner) ? 1 : 0); return; }
+    RET(stat(host, &st) == 0 && S_ISDIR(st.st_mode) ? 1 : 0);
+}
+static void f_FHSyncSync(GuestCtx *c) {
+    FFh *f = fh_get((int32_t)ARG(1));
+    if (!f) { RET(FIOS_ERROR_BAD_FH); return; }
+    if (f->f) fflush(f->f);
+    RET(0);
+}
+static void f_FHTruncateSync(GuestCtx *c) {
+    FFh *f = fh_get((int32_t)ARG(1));
+    if (!f || !f->f) { RET(f ? FIOS_ERROR_ACCESS : FIOS_ERROR_BAD_FH); return; }
+    fflush(f->f);
+    if (ftruncate(fileno(f->f), (off_t)ARG64(2))) { RET(FIOS_ERROR_ACCESS); return; }
+    f->size = ARG64(2); RET(0);
+}
+static void f_FHWriteSync(GuestCtx *c) {
+    FFh *f = fh_get((int32_t)ARG(1));
+    if (!f) { RET64((int64_t)(int32_t)FIOS_ERROR_BAD_FH); return; }
+    int64_t n = fh_pwrite(f, ARG(2), ARG64(4), f->pos);
+    if (n < 0) { RET64((int64_t)(int32_t)FIOS_ERROR_ACCESS); return; }
+    f->pos += (uint64_t)n; RET64(n);
+}
+static void f_OpGetRequestCount(GuestCtx *c) { FOp *o = op_get((int32_t)ARG(0)); RET64(o ? o->result : 0); }
+/* ponytail: assumes FIOS time units are nanoseconds */
+static void f_TimeFromNs(GuestCtx *c) { RET64(ARG64(0)); }
+
 const RtExport rt_exports_core_fios[] = {
     E(sceFiosInitialize, f_Initialize), E(sceFiosTerminate, f_Terminate), E(sceFiosIsInitialized, f_IsInitialized),
     E(sceFiosFHOpen, f_FHOpen), E(sceFiosFHOpenSync, f_FHOpenSync), E(sceFiosFHClose, f_FHClose), E(sceFiosFHCloseSync, f_FHCloseSync),
@@ -542,5 +571,12 @@ const RtExport rt_exports_core_fios[] = {
     E(sceFiosIOFilterPsarcDearchiver, f_IOFilterPsarcDearchiver),
     E(sceFiosOpWait, f_OpWait), E(sceFiosOpGetError, f_OpGetError), E(sceFiosOpIsDone, f_OpIsDone),
     E(sceFiosOpGetActualCount, f_OpGetActualCount), E(sceFiosOpDelete, f_OpDelete), E(sceFiosOpCancel, f_OpCancel),
+    E(sceFiosDirectoryExistsSync, f_DirectoryExistsSync),
+    E(sceFiosFHSyncSync, f_FHSyncSync),
+    E(sceFiosFHTruncateSync, f_FHTruncateSync),
+    E(sceFiosFHWriteSync, f_FHWriteSync),
+    E(sceFiosOpGetRequestCount, f_OpGetRequestCount),
+    E(sceFiosOpWaitUntil, f_OpWait),
+    E(sceFiosTimeIntervalFromNanoseconds, f_TimeFromNs),
     { 0, 0, 0 }
 };

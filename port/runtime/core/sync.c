@@ -14,12 +14,17 @@ static inline void wk(const char *k, const void *o) { KThread *t = kthread_self(
 static void name_copy(char *dst, GuestCtx *c, uint32_t p) { snprintf(dst, 32, "%s", p ? (const char *)G2H(p) : ""); }
 
 /* ---------------- semaphores ---------------- */
+static int32_t g_sema_ids[512]; static int g_nsema_ids;   /* for OpenSema by name */
 static void s_CreateSema(GuestCtx *c) {
     KSema *s = (KSema *)calloc(1, sizeof *s);
     name_copy(s->name, c, ARG(0));
     s->attr = ARG(1); s->count = (int32_t)ARG(2); s->max = (int32_t)ARG(3);
     pthread_cond_init(&s->cv, NULL);
-    RET(rt_uid_alloc(s, UID_SEMA));
+    int32_t id = rt_uid_alloc(s, UID_SEMA);
+    pthread_mutex_lock(&g_klock);
+    if (g_nsema_ids < 512) g_sema_ids[g_nsema_ids++] = id;
+    pthread_mutex_unlock(&g_klock);
+    RET(id);
 }
 static void s_DeleteSema(GuestCtx *c) {
     pthread_mutex_lock(&g_klock);
@@ -362,6 +367,19 @@ static void lwc_SignalAll(GuestCtx *c) {
     RET(cv ? 0 : SCE_KERNEL_ERROR_UNKNOWN_UID);
 }
 
+static void s_OpenSema(GuestCtx *c) {
+    const char *name = G2HS(ARG(0));
+    uint32_t r = SCE_KERNEL_ERROR_UNKNOWN_UID;
+    pthread_mutex_lock(&g_klock);
+    for (int i = 0; name && i < g_nsema_ids; i++) {
+        KSema *s = (KSema *)rt_uid_get(g_sema_ids[i], UID_SEMA);
+        if (s && !s->deleted && !strncmp(s->name, name, sizeof s->name - 1)) { r = (uint32_t)rt_uid_alloc(s, UID_SEMA); break; }
+    }
+    pthread_mutex_unlock(&g_klock);
+    RET(r);
+}
+static void s_CloseSema(GuestCtx *c) { rt_uid_free((int32_t)ARG(0)); RET(0); }
+
 const RtExport rt_exports_core_sync[] = {
     E(sceKernelCreateSema, s_CreateSema),
     E(sceKernelCreateSema_16XX, s_CreateSema),
@@ -402,5 +420,7 @@ const RtExport rt_exports_core_sync[] = {
     E(sceKernelWaitLwCondCB, lwc_Wait),
     E(sceKernelSignalLwCond, lwc_Signal),
     E(sceKernelSignalLwCondAll, lwc_SignalAll),
+    E(sceKernelOpenSema, s_OpenSema),
+    E(sceKernelCloseSema, s_CloseSema),
     { 0, 0, 0 }
 };

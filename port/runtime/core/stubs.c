@@ -643,6 +643,51 @@ static void msg_Result(GuestCtx *c) {
 static void nc_Result(GuestCtx *c) { if (ARG(0)) W32(c, ARG(0), 1); RET(0); }   /* USER_CANCELED */
 static void tr_Result(GuestCtx *c) { if (ARG(0)) W32(c, ARG(0), 0); RET(0); }
 
+/* ---------------- SceNgs: silent stub ----------------
+ * No audio. Only fills the sizes, handles and buffers the game reads back. */
+#define NGS_SIZE 0x1000u
+static uint32_t ngs_scratch(void) { static uint32_t p; if (!p) p = rt_galloc(NGS_SIZE, 16); return p; }
+static void ngs_SystemSize(GuestCtx *c) { if (ARG(1)) W32(c, ARG(1), NGS_SIZE); RET(0); }
+static void ngs_RackSize(GuestCtx *c) { if (ARG(2)) W32(c, ARG(2), NGS_SIZE); RET(0); }
+static void ngs_SystemInit(GuestCtx *c) { if (ARG(3)) W32(c, ARG(3), rt_galloc(16, 16)); RET(0); }
+static void ngs_RackInit(GuestCtx *c) { if (ARG(3)) W32(c, ARG(3), rt_galloc(0x400, 16)); RET(0); }
+/* voice handles are opaque: derived from rack + index so repeated calls do not allocate */
+static void ngs_VoiceHandle(GuestCtx *c) { if (ARG(2)) W32(c, ARG(2), ARG(0) + 8u + 4u * ARG(1)); RET(0); }
+static void ngs_VoiceDef(GuestCtx *c) { RET(ngs_scratch()); }
+static void ngs_LockParams(GuestCtx *c) {
+    uint32_t info = ARG(3);                              /* SceNgsBufferInfo { data, size } */
+    if (info) { W32(c, info, ngs_scratch()); W32(c, info + 4, NGS_SIZE); }
+    RET(0);
+}
+static void ngs_VoiceInfo(GuestCtx *c) {
+    if (ARG(1)) { memset(G2H(ARG(1)), 0, 24); W32(c, ARG(1), 1); }   /* state: available */
+    RET(0);
+}
+static void ngs_StateData(GuestCtx *c) { if (ARG(2)) memset(G2H(ARG(2)), 0, ARG(3)); RET(0); }
+static void ngs_PatchCreate(GuestCtx *c) { if (ARG(1)) W32(c, ARG(1), rt_galloc(16, 16)); RET(0); }
+static void ngs_OutputPatch(GuestCtx *c) { if (ARG(3)) W32(c, ARG(3), ngs_scratch()); RET(0); }
+
+/* ---------------- SceRtc ---------------- */
+static uint64_t rtc_unix_us(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); return (uint64_t)ts.tv_sec * 1000000u + ts.tv_nsec / 1000; }
+static void rtc_Tick(GuestCtx *c) { if (ARG(0)) W64(c, ARG(0), rtc_unix_us() + 62135596800000000ull); RET(0); }
+static void rtc_write(GuestCtx *c, uint32_t p, int local) {
+    uint64_t us = rtc_unix_us(); time_t t = (time_t)(us / 1000000u);
+    struct tm tmv = local ? *localtime(&t) : *gmtime(&t);
+    W16(c, p, tmv.tm_year + 1900); W16(c, p + 2, tmv.tm_mon + 1); W16(c, p + 4, tmv.tm_mday);
+    W16(c, p + 6, tmv.tm_hour); W16(c, p + 8, tmv.tm_min); W16(c, p + 10, tmv.tm_sec); W32(c, p + 12, us % 1000000u);
+}
+static void rtc_Clock(GuestCtx *c) { if (ARG(0)) rtc_write(c, ARG(0), 0); RET(0); }   /* ponytail: tz offset ignored */
+static void rtc_Local(GuestCtx *c) { if (ARG(0)) rtc_write(c, ARG(0), 1); RET(0); }
+static void rtc_Dow(GuestCtx *c) {
+    static const int off[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    int y = (int)ARG(0), m = (int)ARG(1), d = (int)ARG(2);
+    if (m < 1 || m > 12) { RET(0); return; }
+    if (m < 3) y--;
+    RET((y + y / 4 - y / 100 + y / 400 + off[m - 1] + d) % 7);
+}
+/* ---------------- SceAvPlayer: every movie ends immediately ---------------- */
+static void av_Init(GuestCtx *c) { RET(rt_galloc(16, 16)); }
+
 const RtExport rt_exports_core_stubs[] = {
     E(sceSysmoduleLoadModule, sm_Load), E(sceSysmoduleUnloadModule, ret0), E(sceSysmoduleIsLoaded, sm_IsLoaded),
     E(scePowerSetConfigurationMode, ret0), E(sceKernelSetGPO, ret0),
@@ -694,5 +739,87 @@ const RtExport rt_exports_core_stubs[] = {
     E(sceNetCheckDialogTerm, nc_Term), E(sceNetCheckDialogAbort, ret0),
     E(sceNpTrophySetupDialogInit, tr_Init), E(sceNpTrophySetupDialogGetStatus, tr_Status),
     E(sceNpTrophySetupDialogGetResult, tr_Result), E(sceNpTrophySetupDialogTerm, tr_Term),
+    /* ngs */
+    E(sceNgsAT9GetSectionDetails, ret0),
+    E(sceNgsModuleGetNumPresets, ret0),
+    E(sceNgsModuleGetPreset, ret0),
+    E(sceNgsPatchCreateRouting, ngs_PatchCreate),
+    E(sceNgsPatchGetInfo, ret0),
+    E(sceNgsPatchRemoveRouting, ret0),
+    E(sceNgsRackGetRequiredMemorySize, ngs_RackSize),
+    E(sceNgsRackGetVoiceHandle, ngs_VoiceHandle),
+    E(sceNgsRackInit, ngs_RackInit),
+    E(sceNgsRackRelease, ret0),
+    E(sceNgsRackSetParamErrorCallback, ret0),
+    E(sceNgsSystemGetRequiredMemorySize, ngs_SystemSize),
+    E(sceNgsSystemGetSysHandleFromRack, ret0),
+    E(sceNgsSystemInit, ngs_SystemInit),
+    E(sceNgsSystemIsFixForBugzilla89940, ret0),
+    E(sceNgsSystemLock, ret0),
+    E(sceNgsSystemRelease, ret0),
+    E(sceNgsSystemSetFlags, ret0),
+    E(sceNgsSystemSetParamErrorCallback, ret0),
+    E(sceNgsSystemUnlock, ret0),
+    E(sceNgsSystemUpdate, ret0),
+    E(sceNgsVoiceBypassModule, ret0),
+    E(sceNgsVoiceDefGetAtrac9Voice, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetCompressorBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetCompressorSideChainBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetDelayBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetDistortionBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetEnvelopeBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetEqBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetMasterBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetMixerBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetPauserBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetPitchShiftBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetReverbBuss, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetSasEmuVoice, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetScreamAtrac9Voice, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetScreamVoice, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetSimpleAtrac9Voice, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetSimpleVoice, ngs_VoiceDef),
+    E(sceNgsVoiceDefGetTemplate1, ngs_VoiceDef),
+    E(sceNgsVoiceGetInfo, ngs_VoiceInfo),
+    E(sceNgsVoiceGetModuleBypass, ret0),
+    E(sceNgsVoiceGetModuleType, ret0),
+    E(sceNgsVoiceGetOutputPatch, ngs_OutputPatch),
+    E(sceNgsVoiceGetParamsOutOfRange, ret0),
+    E(sceNgsVoiceGetStateData, ngs_StateData),
+    E(sceNgsVoiceInit, ret0),
+    E(sceNgsVoiceKeyOff, ret0),
+    E(sceNgsVoiceKill, ret0),
+    E(sceNgsVoiceLockParams, ngs_LockParams),
+    E(sceNgsVoicePatchSetVolume, ret0),
+    E(sceNgsVoicePatchSetVolumes, ret0),
+    E(sceNgsVoicePatchSetVolumesMatrix, ret0),
+    E(sceNgsVoicePause, ret0),
+    E(sceNgsVoicePlay, ret0),
+    E(sceNgsVoiceResume, ret0),
+    E(sceNgsVoiceSetFinishedCallback, ret0),
+    E(sceNgsVoiceSetModuleCallback, ret0),
+    E(sceNgsVoiceSetParamsBlock, ret0),
+    E(sceNgsVoiceSetPreset, ret0),
+    E(sceNgsVoiceUnlockParams, ret0),
+    E(sceRtcGetCurrentTick, rtc_Tick),
+    E(sceRtcGetCurrentClock, rtc_Clock),
+    E(sceRtcGetCurrentClockLocalTime, rtc_Local),
+    E(sceRtcGetDayOfWeek, rtc_Dow),
+    E(sceAvPlayerInit, av_Init),
+    E(sceAvPlayerAddSource, ret0),
+    E(sceAvPlayerClose, ret0),
+    E(sceAvPlayerDisableStream, ret0),
+    E(sceAvPlayerEnableStream, ret0),
+    E(sceAvPlayerGetAudioData, ret0),
+    E(sceAvPlayerGetStreamInfo, ret0),
+    E(sceAvPlayerGetVideoData, ret0),
+    E(sceAvPlayerIsActive, ret0),
+    E(sceAvPlayerJumpToTime, ret0),
+    E(sceAvPlayerPause, ret0),
+    E(sceAvPlayerResume, ret0),
+    E(sceAvPlayerSetLooping, ret0),
+    E(sceAvPlayerStart, ret0),
+    E(sceAvPlayerStop, ret0),
+    E(sceAvPlayerStreamCount, ret0),
     { 0, 0, 0 }
 };

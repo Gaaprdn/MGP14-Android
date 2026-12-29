@@ -536,6 +536,12 @@ static void l_mtx_dtor(GuestCtx *c) {
 /* ---------------- extra string / wide string (16-bit wchar_t) ---------------- */
 #define WSTR(a) ((uint16_t *)G2H(a))
 static uint32_t wlen16(const uint16_t *w) { uint32_t n = 0; while (w[n]) n++; return n; }
+/* _Sinx(x, qoff): Dinkumware sine/cosine core; x in d0, quadrant in r0. */
+static void l_Sinx(GuestCtx *c) {
+    double x = c->vfp.fd[0];
+    switch (ARG(0) & 3u) { case 0: x = sin(x); break; case 1: x = cos(x); break; case 2: x = -sin(x); break; default: x = -cos(x); }
+    c->vfp.fd[0] = x;
+}
 /* llabs: 64-bit argument and result in r0:r1. */
 static void l_llabs(GuestCtx *c) { uint64_t v = ARG64(0); if ((int64_t)v < 0) v = 0 - v; RET64(v); }
 /* mbstowcs / wcstombs: "C" locale, one byte <-> one 16-bit unit. */
@@ -596,6 +602,151 @@ static void l_strdup(GuestCtx *c) {
 }
 MF1(truncf, truncf) MF1(tanhf, tanhf) MF1(atanf, atanf)
 static void m_ldexpf(GuestCtx *c) { RETF(ldexpf(F0, (int)ARG(0))); }
+/* ---------------- extra SceLibc / SceLibm / SceLibstdcxx (MotoGP 14) ---------------- */
+static void x_nop(GuestCtx *c) { RET(0); }
+static void x_this(GuestCtx *c) { (void)c; }                  /* returns r0 = this / unchanged */
+static void x_throw(GuestCtx *c) { rt_fatal("C++ exception thrown by game (lr=%08x)", c->r[14]); }
+static void x_mbtowc(GuestCtx *c) {
+    if (!ARG(1) || !ARG(2)) { RET(0); return; }
+    uint8_t ch = R8(c, ARG(1));
+    if (ARG(0)) W16(c, ARG(0), ch);
+    RET(ch ? 1 : 0);
+}
+static void x_wctomb(GuestCtx *c) {
+    if (!ARG(0)) { RET(0); return; }
+    uint32_t wc = ARG(1) & 0xffff;
+    if (wc > 0xff) { RET(-1); return; }
+    W8(c, ARG(0), wc); RET(1);
+}
+static uint64_t x_strint(GuestCtx *c, int sign, int bits, int *err) {
+    const char *s = (const char *)G2H(ARG(0)); char *end;
+    int saved = errno; errno = 0;
+    uint64_t v;
+    if (sign) {
+        long long x = strtoll(s, &end, (int)ARG(2));
+        if (bits == 32 && x > INT32_MAX) { x = INT32_MAX; errno = ERANGE; }
+        if (bits == 32 && x < INT32_MIN) { x = INT32_MIN; errno = ERANGE; }
+        v = (uint64_t)x;
+    } else {
+        v = strtoull(s, &end, (int)ARG(2));
+        if (bits == 32 && v > UINT32_MAX) { v = UINT32_MAX; errno = ERANGE; }
+    }
+    *err = errno == ERANGE ? ERANGE : 0; errno = saved;
+    if (ARG(1)) W32(c, ARG(1), ARG(0) + (uint32_t)(end - s));
+    return v;
+}
+#define XINT(nm, sign, bits, haserr) static void x_##nm(GuestCtx *c) { \
+    int e; uint32_t pe = haserr ? ARG(3) : 0; uint64_t v = x_strint(c, sign, bits, &e); \
+    if (pe) W32(c, pe, e); if (bits == 64) RET64(v); else RET((uint32_t)v); }
+XINT(Stoll, 1, 64, 0) XINT(Stoull, 0, 64, 0) XINT(Stollx, 1, 64, 1) XINT(Stoullx, 0, 64, 1)
+XINT(Stolx, 1, 32, 1) XINT(Stoulx, 0, 32, 1)
+static double x_strdbl(GuestCtx *c) {
+    const char *s = (const char *)G2H(ARG(0)); char *end;
+    double v = strtod(s, &end);
+    if ((int32_t)ARG(2)) v *= pow(10.0, (int32_t)ARG(2));
+    if (ARG(1)) W32(c, ARG(1), ARG(0) + (uint32_t)(end - s));
+    if (ARG(3)) W32(c, ARG(3), 0);
+    return v;
+}
+static void x_Stofx(GuestCtx *c) { float v = (float)x_strdbl(c); c->vfp.f[0] = v; }
+static void x_Stodx(GuestCtx *c) { double v = x_strdbl(c); c->vfp.fd[0] = v; }
+
+static uint32_t x_tm(GuestCtx *c, const time_t *t) {
+    static uint32_t g; if (!g) g = rt_galloc(44, 4);
+    struct tm tmv = *localtime(t);
+    int32_t *o = (int32_t *)G2H(g);
+    o[0] = tmv.tm_sec; o[1] = tmv.tm_min; o[2] = tmv.tm_hour; o[3] = tmv.tm_mday; o[4] = tmv.tm_mon;
+    o[5] = tmv.tm_year; o[6] = tmv.tm_wday; o[7] = tmv.tm_yday; o[8] = tmv.tm_isdst;
+    return g;
+}
+static void x_localtime(GuestCtx *c) { time_t t = ARG(0) ? (time_t)R32(c, ARG(0)) : 0; RET(x_tm(c, &t)); }
+static void x_ctime(GuestCtx *c) {
+    static uint32_t g; if (!g) g = rt_galloc(64, 4);
+    time_t t = ARG(0) ? (time_t)R32(c, ARG(0)) : 0;
+    strftime((char *)G2H(g), 64, "%a %b %e %H:%M:%S %Y\n", localtime(&t));
+    RET(g);
+}
+static void x_difftime(GuestCtx *c) { c->vfp.fd[0] = (double)(int32_t)ARG(0) - (double)(int32_t)ARG(1); }
+static void x_div(GuestCtx *c) {                              /* div_t returned through r0 */
+    int32_t n = (int32_t)ARG(1), d = (int32_t)ARG(2);
+    int32_t q = d && !(n == INT32_MIN && d == -1) ? n / d : 0;
+    int32_t r = d && !(n == INT32_MIN && d == -1) ? n % d : 0;
+    W32(c, ARG(0), q); W32(c, ARG(0) + 4, r);
+}
+static void x_perror(GuestCtx *c) { RT_LOGW("[game] perror: %s", ARG(0) ? G2HS(ARG(0)) : ""); }
+static void x_fgetc(GuestCtx *c) { l_getc(c); }
+static void x_fputc(GuestCtx *c) {
+    int con; FILE *f = gfile(ARG(1), &con); char ch = (char)ARG(0);
+    if (con) { console_write(&ch, 1); RET((uint8_t)ch); return; }
+    RET(f ? fputc((uint8_t)ch, f) : -1);
+}
+static void x_fgetpos(GuestCtx *c) {
+    int con; FILE *f = gfile(ARG(0), &con); long p = f && !con ? ftell(f) : -1;
+    if (p < 0) { RET(-1); return; }
+    W64(c, ARG(1), (uint64_t)p); RET(0);
+}
+static void x_fsetpos(GuestCtx *c) {
+    int con; FILE *f = gfile(ARG(0), &con);
+    RET(f && !con ? fseek(f, (long)R64(c, ARG(1)), SEEK_SET) : -1);
+}
+/* std::_Fiopen(name, openmode, prot) -> FILE*; in=1 out=2 ate=4 app=8 trunc=0x10 binary=0x20 */
+static void x_Fiopen(GuestCtx *c) {
+    uint32_t m = ARG(1);
+    const char *mode = (m & 8) ? ((m & 1) ? "a+b" : "ab")
+                     : (m & 2) ? ((m & 0x10) ? ((m & 1) ? "w+b" : "wb") : ((m & 1) ? "r+b" : "wb"))
+                     : "rb";
+    static uint32_t gmode; if (!gmode) gmode = rt_galloc(8 * 8, 4);
+    uint32_t slot = gmode + 8u * (m & 7);
+    snprintf((char *)G2H(slot), 8, "%s", mode);
+    c->r[1] = slot;
+    l_fopen(c);
+    if (c->r[0] && (m & 4)) { int con; FILE *f = gfile(c->r[0], &con); if (f) fseek(f, 0, SEEK_END); }
+}
+/* wide printf/scanf: narrow the format, format, widen the result */
+static char *x_narrow(GuestCtx *c, uint32_t w) {
+    uint32_t n = w ? wlen16(WSTR(w)) : 0;
+    char *s = (char *)malloc(n + 1);
+    for (uint32_t i = 0; i < n; i++) { uint16_t u = WSTR(w)[i]; s[i] = u > 0xff ? '?' : (char)u; }
+    s[n] = 0; return s;
+}
+static void x_wprint(GuestCtx *c, GuestVa va) {
+    uint32_t dst = ARG(0), size = ARG(1);
+    char *fmt = x_narrow(c, ARG(2));
+    size_t n; char *s = gfmt_format(c, fmt, &va, &n);
+    if (size) {
+        size_t k = n < size - 1 ? n : size - 1;
+        for (size_t i = 0; i < k; i++) WSTR(dst)[i] = (uint8_t)s[i];
+        WSTR(dst)[k] = 0;
+    }
+    RET(n < size ? (uint32_t)n : (uint32_t)-1);
+    free(s); free(fmt);
+}
+static void x_swprintf(GuestCtx *c) { x_wprint(c, gva_regs(c, 3)); }
+static void x_vswprintf(GuestCtx *c) { x_wprint(c, gva_list(c, ARG(3))); }
+static void x_swscanf(GuestCtx *c) {
+    char *s = x_narrow(c, ARG(0)), *fmt = x_narrow(c, ARG(1));
+    GuestVa va = gva_regs(c, 2);
+    RET(gfmt_scan(c, s, fmt, &va));
+    free(s); free(fmt);
+}
+/* Dinkumware: _FDtest(float*) -> 0 zero, -1 finite, -2 denormal, 1 inf, 2 NaN */
+static void x_FDtest(GuestCtx *c) {
+    float v = rt_u2f(R32(c, ARG(0)));
+    switch (fpclassify(v)) { case FP_ZERO: RET(0); break; case FP_INFINITE: RET(1); break;
+        case FP_NAN: RET(2); break; case FP_SUBNORMAL: RET(-2); break; default: RET(-1); }
+}
+static void x_FSinx(GuestCtx *c) {
+    float x = c->vfp.f[0];
+    switch (ARG(0) & 3u) { case 0: x = sinf(x); break; case 1: x = cosf(x); break; case 2: x = -sinf(x); break; default: x = -cosf(x); }
+    c->vfp.f[0] = x;
+}
+static void x_ldexpl(GuestCtx *c) { c->vfp.fd[0] = ldexp(c->vfp.fd[0], (int)ARG(0)); }
+/* std::setw(n): returns _Smanip<int>{ fn, arg } through r0; fn only sets width, a no-op here */
+static void x_setw(GuestCtx *c) {
+    static uint32_t fn; if (!fn) fn = rt_make_thunk(x_this, "setw_apply");
+    W32(c, ARG(0), fn); W32(c, ARG(0) + 4, ARG(1));
+}
+
 const RtExport rt_exports_core_libc[] = {
     E(malloc, l_malloc), E(free, l_free), E(realloc, l_realloc), E(memalign, l_memalign), E(calloc, l_calloc),
     E(reallocalign, l_reallocalign), E(wcslen, l_wcslen),
@@ -635,7 +786,7 @@ const RtExport rt_exports_core_libc[] = {
     E(_ZNSt6_MutexC1Ev, l_dtor_this), E(_ZNSt6_MutexD1Ev, l_mtx_dtor), E(_ZNSt6_Mutex5_LockEv, l_mtx_lock),
     E(_ZNSt6_Mutex7_UnlockEv, l_mtx_unlock), E(_ZNSt8ios_base4InitD1Ev, l_dtor_this), E(_ZNSt6_WinitD1Ev, l_dtor_this),
     E(wcscpy, l_wcscpy), E(wcsncpy, l_wcsncpy), E(wcscmp, l_wcscmp), E(wcschr, l_wcschr), E(wcsstr, l_wcsstr),
-    E(llabs, l_llabs), E(mbstowcs, l_mbstowcs), E(wcstombs, l_wcstombs),
+    E(_Sinx, l_Sinx), E(llabs, l_llabs), E(mbstowcs, l_mbstowcs), E(wcstombs, l_wcstombs),
     E(wmemcpy, l_wmemmove), E(wmemmove, l_wmemmove), E(strcasecmp, l_strcasecmp), E(strncasecmp, l_strncasecmp),
     E(strdup, l_strdup), E(truncf, m_truncf), E(tanhf, m_tanhf), E(atanf, m_atanf), E(ldexpf, m_ldexpf),
     /* sceClib */
@@ -646,5 +797,43 @@ const RtExport rt_exports_core_libc[] = {
     E(sceClibMspaceCreate, cl_MspaceCreate), E(sceClibMspaceDestroy, cl_MspaceDestroy), E(sceClibMspaceMalloc, cl_MspaceMalloc),
     E(sceClibMspaceMemalign, cl_MspaceMemalign), E(sceClibMspaceFree, cl_MspaceFree), E(sceClibMspaceRealloc, cl_MspaceRealloc),
     E(sceClibMspaceCalloc, cl_MspaceCalloc),
+    E(_Lockfilelock, x_nop),
+    E(_Unlockfilelock, x_nop),
+    E(_Mbtowc, x_mbtowc),
+    E(_Wctomb, x_wctomb),
+    E(_Stoll, x_Stoll),
+    E(_Stoull, x_Stoull),
+    E(_Stollx, x_Stollx),
+    E(_Stoullx, x_Stoullx),
+    E(_Stolx, x_Stolx),
+    E(_Stoulx, x_Stoulx),
+    E(_Stofx, x_Stofx),
+    E(_Stodx, x_Stodx),
+    E(_Stoldx, x_Stodx),
+    E(_Towctrans, x_this),
+    E(ctime, x_ctime),
+    E(localtime, x_localtime),
+    E(difftime, x_difftime),
+    E(div, x_div),
+    E(perror, x_perror),
+    E(fgetc, x_fgetc),
+    E(fputc, x_fputc),
+    E(fgetpos, x_fgetpos),
+    E(fsetpos, x_fsetpos),
+    E(setvbuf, x_nop),
+    E(swprintf, x_swprintf),
+    E(vswprintf, x_vswprintf),
+    E(swscanf, x_swscanf),
+    E(_FDtest, x_FDtest),
+    E(_FSinx, x_FSinx),
+    E(ldexpl, x_ldexpl),
+    E(_ZNSt8ios_base5_InitEv, x_this),
+    E(_ZNSt8ios_base5clearENSt5_IosbIiE8_IostateEb, x_this),
+    E(_ZNSt8ios_baseD2Ev, x_this),
+    E(_ZSt11_Xbad_allocv, x_throw),
+    E(_ZSt14_Xlength_errorPKc, x_throw),
+    E(_ZSt14_Xout_of_rangePKc, x_throw),
+    E(_ZSt4setwi, x_setw),
+    E(_ZSt7_FiopenPKcNSt5_IosbIiE9_OpenmodeEi, x_Fiopen),
     { 0, 0, 0 }
 };
