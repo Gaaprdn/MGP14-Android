@@ -320,10 +320,15 @@ class CFGBuilder:
     def _bound(prev, idx):
         """number of table entries from a preceding cmp/b{hi,hs,gt,ge} on the index (through movs/subs)."""
         regs = {idx: 0}      # reg -> offset such that idx = reg - offset
+        after = None         # the instruction that follows p
         for p in reversed(prev[-16:]):
             nm = p.name
             ops = p.ops
+            nxt, after = after, p
             if nm == 'cmp' and len(ops) == 2 and ops[0].type == A.ARM_OP_REG and ops[1].type == A.ARM_OP_IMM:
+                # "cmp idx,#n; blo/bls/blt/ble/bmi" rejects LOW values: it is not the table size
+                if nxt is not None and nxt.name == 'b' and nxt.cond in (3, 4, 9, 11, 13):
+                    continue
                 r = REGMAP.get(ops[0].reg)
                 if r in regs:
                     return ops[1].imm + 1 - regs[r]

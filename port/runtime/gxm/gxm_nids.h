@@ -99,3 +99,11 @@
 #define GXM_NID_sceGxmTextureGetType 0xf65d4917
 #define GXM_NID_sceGxmTextureSetFormat 0xfc943596
 #define GXM_NID_sceGxmTextureGetMipmapCount 0xf7b7b1e4
+#define GXM_NID_sceGxmSetViewportEnable 0x814f61eb
+#define GXM_NID_sceGxmSetBackStencilFunc 0x1a68c8d2
+#define GXM_NID_sceGxmSetBackStencilRef 0x866a0517
+#define GXM_NID_sceGxmSetBackDepthBias 0x17b3bf86
+#define GXM_NID_sceGxmSetPrecomputedVertexState 0xb7626a93
+#define GXM_NID_sceGxmSetPrecomputedFragmentState 0xf8952750
+#define GXM_NID_sceGxmVertexProgramGetProgram 0xbc52320e
+#define GXM_NID_sceDisplayWaitVblankStart 0x5795e898

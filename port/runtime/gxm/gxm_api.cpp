@@ -206,6 +206,20 @@ static void x_sceGxmSetViewport(GuestCtx *c) {
     /* Vita ABI is hard-float: float args arrive in s0..s5 (ctx in r0) */
     cx->vx_off = c->vfp.f[0]; cx->vx_sc = c->vfp.f[1]; cx->vy_off = c->vfp.f[2]; cx->vy_sc = c->vfp.f[3]; cx->vz_off = c->vfp.f[4]; cx->vz_sc = c->vfp.f[5]; cx->viewport_set = true;
 }
+static void x_sceGxmSetViewportEnable(GuestCtx *c) { Ctx *cx = CTXARG(0); if (cx) cx->vp_disabled = ARG(1) != 0; }
+/* Back-face state only applies with two-sided mode, which this runtime does not expose (the game never enables it). */
+static void x_sceGxmSetBackStencilFunc(GuestCtx *c) { (void)c; }
+static void x_sceGxmSetBackStencilRef(GuestCtx *c) { (void)c; }
+static void x_sceGxmSetBackDepthBias(GuestCtx *c) { (void)c; }
+/* Only the NULL (reset) form is supported; precomputed states are not implemented. */
+static void x_sceGxmSetPrecomputedVertexState(GuestCtx *c) { if (ARG(1)) GXM_LOGW("precomputed vertex state 0x%08x ignored", ARG(1)); }
+static void x_sceGxmSetPrecomputedFragmentState(GuestCtx *c) { if (ARG(1)) GXM_LOGW("precomputed fragment state 0x%08x ignored", ARG(1)); }
+static void x_sceGxmVertexProgramGetProgram(GuestCtx *c) {
+    VertexProgram *vp = get_h<VertexProgram>(ARG(0), HT_VP);
+    RET(vp && vp->prog ? vp->prog->guest : 0);
+}
+static void x_sceDisplayWaitVblankStart(GuestCtx *c) { display_wait_vblank(1); RET(0); }
+
 static void x_sceGxmSetRegionClip(GuestCtx *c) { Ctx *cx = CTXARG(0); if (!cx) return; cx->rc_mode = ARG(1); cx->rc_x0 = ARG(2); cx->rc_y0 = ARG(3); cx->rc_x1 = ARG(4); cx->rc_y1 = ARG(5); }
 static void x_sceGxmSetCullMode(GuestCtx *c) { Ctx *cx = CTXARG(0); if (cx) cx->cull = ARG(1); }
 static void x_sceGxmSetFrontPolygonMode(GuestCtx *c) { Ctx *cx = CTXARG(0); if (cx) cx->poly_front = ARG(1); }
@@ -488,6 +502,7 @@ extern "C" const RtExport rt_exports_gxm[] = {
     X(sceGxmTextureSetUAddrModeSafe), X(sceGxmTextureSetVAddrModeSafe), X(sceGxmTextureGetData), X(sceGxmTextureGetFormat), X(sceGxmTextureGetWidth),
     X(sceGxmTextureGetHeight), X(sceGxmTextureGetMipmapCountUnsafe), X(sceGxmDisplayQueueAddEntry), X(sceGxmDisplayQueueFinish),
     X(sceGxmColorSurfaceInitDisabled), X(sceGxmDepthStencilSurfaceInitDisabled), X(sceGxmProgramFindParameterBySemantic), X(sceGxmProgramIsNativeColorUsed), X(sceGxmProgramParameterGetComponentCount), X(sceGxmProgramParameterIsSamplerCube), X(sceGxmTextureInitCube), X(sceGxmTextureGetType), X(sceGxmTextureSetFormat), X(sceGxmTextureGetMipmapCount), 
+    X(sceGxmSetViewportEnable), X(sceGxmSetBackStencilFunc), X(sceGxmSetBackStencilRef), X(sceGxmSetBackDepthBias), X(sceGxmSetPrecomputedVertexState), X(sceGxmSetPrecomputedFragmentState), X(sceGxmVertexProgramGetProgram), X(sceDisplayWaitVblankStart), 
     X(sceDisplaySetFrameBuf), X(sceDisplayWaitSetFrameBufMulti), X(sceDisplayWaitSetFrameBuf),
     { 0, 0, 0 }
 };

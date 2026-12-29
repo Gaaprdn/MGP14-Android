@@ -201,7 +201,7 @@ struct Ctx {
     uint32_t ftex[GXM_MAX_TEX][4] = {{0}}; bool ftex_set[GXM_MAX_TEX] = {false};
     uint32_t vtex[GXM_MAX_TEX][4] = {{0}}; bool vtex_set[GXM_MAX_TEX] = {false};
     /* viewport / clip */
-    float vx_off = 0, vx_sc = 0, vy_off = 0, vy_sc = 0, vz_off = 0.5f, vz_sc = 0.5f; bool viewport_set = false;
+    float vx_off = 0, vx_sc = 0, vy_off = 0, vy_sc = 0, vz_off = 0.5f, vz_sc = 0.5f; bool viewport_set = false; bool vp_disabled = false;
     uint32_t rc_mode = 0, rc_x0 = 0, rc_y0 = 0, rc_x1 = 0, rc_y1 = 0;
     /* raster state */
     uint32_t cull = GXM_CULL_NONE, poly_front = 0, poly_back = 0;

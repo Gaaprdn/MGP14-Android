@@ -1417,7 +1417,7 @@ static XMap draw_xmap(const Ctx &c, Program *vprog, Program *fprog, bool fp_on, 
 /* scaled-pixel rectangle a draw can touch: viewport rectangle intersected with the region-clip scissor and the target */
 static Scene::Rc draw_rect(const Ctx &c, const XMap &xm) {
     float vxo, vxs, vyo, vys; const float sc = xm.ysc > 0.0f ? xm.ysc : S.scale, yo = xm.yoff;
-    if (c.viewport_set) { vxo = c.vx_off; vxs = c.vx_sc; vyo = c.vy_off; vys = c.vy_sc; } else { vxo = 0.5f * S.vw; vxs = 0.5f * S.vw; vyo = 0.5f * S.vh; vys = -0.5f * S.vh; }
+    if (c.viewport_set && !c.vp_disabled) { vxo = c.vx_off; vxs = c.vx_sc; vyo = c.vy_off; vys = c.vy_sc; } else { vxo = 0.5f * S.vw; vxs = 0.5f * S.vw; vyo = 0.5f * S.vh; vys = -0.5f * S.vh; }
     float px = xm.off + (vxo - fabsf(vxs)) * xm.sc, py = yo + (vyo - vys) * sc, pw = 2.0f * fabsf(vxs) * xm.sc, ph = 2.0f * vys * sc;
     Scene::Rc r{ (int32_t)std::min(px, px + pw), (int32_t)std::min(py, py + ph), (int32_t)ceilf(std::max(px, px + pw)), (int32_t)ceilf(std::max(py, py + ph)) };
     int32_t sx0 = 0, sy0 = 0, sx1 = (int32_t)S.col->w, sy1 = (int32_t)S.col->h;
@@ -1464,7 +1464,7 @@ static int vk_draw_impl(Ctx &c, uint32_t prim, uint32_t idxfmt, uint32_t index_d
     }
     bool wing = false;   /* wing marker with the stock full-screen guest viewport (the only case the pre-scaled full-width viewport reproduces exactly) */
     if (xm.wing) {
-        float vxo_ = 0.5f * S.vw, vxs_ = 0.5f * S.vw; if (c.viewport_set) { vxo_ = c.vx_off; vxs_ = c.vx_sc; }
+        float vxo_ = 0.5f * S.vw, vxs_ = 0.5f * S.vw; if (c.viewport_set && !c.vp_disabled) { vxo_ = c.vx_off; vxs_ = c.vx_sc; }
         wing = fabsf(vxs_ - 0.5f * S.vw) < 0.5f && fabsf(vxo_ - 0.5f * S.vw) < 0.5f && fabsf(xm.off + vxo_ * xm.sc - 0.5f * (float)S.col->w) < 1.5f;
     }
     uint32_t wing_bind = ~0u, wing_off = 0;   /* VS_PASS2D: stream / byte offset of i_f3Position (x is NDC in the vertex data) */
@@ -1584,7 +1584,7 @@ static int vk_draw_impl(Ctx &c, uint32_t prim, uint32_t idxfmt, uint32_t index_d
 
         /* viewport / scissor */
         float vxo, vxs, vyo, vys, vzo, vzs;
-        if (c.viewport_set) { vxo = c.vx_off; vxs = c.vx_sc; vyo = c.vy_off; vys = c.vy_sc; vzo = c.vz_off; vzs = c.vz_sc; }
+        if (c.viewport_set && !c.vp_disabled) { vxo = c.vx_off; vxs = c.vx_sc; vyo = c.vy_off; vys = c.vy_sc; vzo = c.vz_off; vzs = c.vz_sc; }
         else { vxo = 0.5f * S.vw; vxs = 0.5f * S.vw; vyo = 0.5f * S.vh; vys = -0.5f * S.vh; vzo = 0.5f; vzs = 0.5f; }
         VkViewport vpt; const float sc = S.scale, ysc = xm.ysc > 0.0f ? xm.ysc : S.scale, yo = xm.yoff;
         vpt.x = xm.off + (vxo - fabsf(vxs)) * xm.sc; vpt.y = yo + (vyo - vys) * ysc; vpt.width = 2.0f * fabsf(vxs) * xm.sc; vpt.height = 2.0f * vys * ysc; vpt.minDepth = 0.0f; vpt.maxDepth = 1.0f;
