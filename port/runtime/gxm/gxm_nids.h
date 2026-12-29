@@ -64,6 +64,7 @@
 #define GXM_NID_sceGxmShaderPatcherCreate 0x5032658
 #define GXM_NID_sceGxmShaderPatcherCreateFragmentProgram 0x4ed2e49d
 #define GXM_NID_sceGxmShaderPatcherCreateVertexProgram 0xb7bba6d5
+#define GXM_NID_sceGxmShaderPatcherGetProgramFromId 0xa949a803
 #define GXM_NID_sceGxmShaderPatcherRegisterProgram 0x2b528462
 #define GXM_NID_sceGxmSyncObjectCreate 0x6a6013e1
 #define GXM_NID_sceGxmSyncObjectDestroy 0x889ae88c

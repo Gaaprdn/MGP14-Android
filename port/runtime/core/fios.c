@@ -399,6 +399,13 @@ static void f_Exists(GuestCtx *c) {
     RET(0);
 }
 
+/* sceFiosFileExistsSync(attr, path) -> bool; sceFiosIsValidHandle(handle) -> bool */
+static void f_FileExistsSync(GuestCtx *c) {
+    uint32_t err; file_size(G2HS(ARG(1)), &err);
+    RET(err ? 0 : 1);
+}
+static void f_IsValidHandle(GuestCtx *c) { RET(fh_get((int32_t)ARG(0)) || op_get((int32_t)ARG(0)) ? 1 : 0); }
+
 /* ---------------- directories ---------------- */
 static void f_DHOpenSync(GuestCtx *c) {
     /* (attr, SceFiosDH *out, path, SceFiosBuffer buf (r3 + s0)) */
@@ -522,6 +529,7 @@ const RtExport rt_exports_core_fios[] = {
     E(sceFiosFileRead, f_FileRead), E(sceFiosFileReadSync, f_FileReadSync),
     E(sceFiosFileWrite, f_FileWrite), E(sceFiosFileWriteSync, f_FileWriteSync),
     E(sceFiosFileTruncateSync, f_FileTruncateSync), E(sceFiosExistsSync, f_Exists),
+    E(sceFiosFileExistsSync, f_FileExistsSync), E(sceFiosIsValidHandle, f_IsValidHandle),
     E(sceFiosDHOpenSync, f_DHOpenSync), E(sceFiosDHReadSync, f_DHReadSync), E(sceFiosDHCloseSync, f_DHCloseSync),
     E(sceFiosArchiveGetMountBufferSizeSync, f_ArchiveGetMountBufferSizeSync),
     E(sceFiosArchiveMountSync, f_ArchiveMountSync), E(sceFiosArchiveUnmountSync, f_ArchiveUnmountSync),

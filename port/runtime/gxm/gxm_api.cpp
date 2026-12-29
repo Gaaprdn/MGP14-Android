@@ -340,6 +340,10 @@ static void x_sceGxmShaderPatcherRegisterProgram(GuestCtx *c) {
     if (!pr) { RET(GXM_ERR_NULL_PROGRAM); return; }
     W32(c, out, new_handle(pr, HT_PROGRAM)); RET(0);
 }
+static void x_sceGxmShaderPatcherGetProgramFromId(GuestCtx *c) {
+    Program *pr = get_h<Program>(ARG(0), HT_PROGRAM);
+    RET(pr ? pr->guest : 0);
+}
 static void x_sceGxmShaderPatcherCreateVertexProgram(GuestCtx *c) {
     Program *pr = get_h<Program>(ARG(1), HT_PROGRAM); uint32_t out = ARG(6);
     if (!pr || !out) { RET(GXM_ERR_INVALID_POINTER); return; }
@@ -453,7 +457,7 @@ extern "C" const RtExport rt_exports_gxm[] = {
     X(sceGxmReserveVertexDefaultUniformBuffer), X(sceGxmReserveFragmentDefaultUniformBuffer), X(sceGxmSetUniformDataF), X(sceGxmProgramCheck),
     X(sceGxmProgramGetParameterCount), X(sceGxmProgramGetParameter), X(sceGxmProgramFindParameterByName), X(_sceGxmProgramFindParameterBySemantic),
     X(sceGxmProgramParameterGetCategory), X(sceGxmProgramParameterGetResourceIndex), X(sceGxmProgramParameterIsRegFormat), X(sceGxmProgramGetDefaultUniformBufferSize),
-    X(sceGxmShaderPatcherCreate), X(sceGxmShaderPatcherRegisterProgram), X(sceGxmShaderPatcherCreateVertexProgram), X(sceGxmShaderPatcherCreateFragmentProgram),
+    X(sceGxmShaderPatcherCreate), X(sceGxmShaderPatcherRegisterProgram), X(sceGxmShaderPatcherGetProgramFromId), X(sceGxmShaderPatcherCreateVertexProgram), X(sceGxmShaderPatcherCreateFragmentProgram),
     X(sceGxmTextureInitLinear), X(sceGxmTextureInitLinearStrided), X(sceGxmTextureInitSwizzled), X(sceGxmTextureInitTiled), X(sceGxmTextureSetData),
     X(sceGxmTextureSetMinFilter), X(sceGxmTextureSetMagFilter), X(sceGxmTextureSetMipFilter), X(sceGxmTextureSetLodBias), X(sceGxmTextureSetGammaMode),
     X(sceGxmTextureSetUAddrModeSafe), X(sceGxmTextureSetVAddrModeSafe), X(sceGxmTextureGetData), X(sceGxmTextureGetFormat), X(sceGxmTextureGetWidth),
