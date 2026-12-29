@@ -43,7 +43,7 @@ typedef struct { char point[256]; size_t len; Psarc *arc; int32_t fh; } FMount;
 #define NDH 64
 #define NOP 1024
 static FFh g_fh[NFH]; static FDh g_dh[NDH]; static FOp g_op[NOP];
-static FMount g_mounts[16]; static int g_nmounts;
+static FMount g_mounts[64]; static int g_nmounts;
 static pthread_mutex_t g_flock = PTHREAD_MUTEX_INITIALIZER;
 static int g_psarc_filter;
 static int g_skip_startup_splashes;
@@ -151,12 +151,17 @@ static int32_t fh_new(void) {
 /* resolve a fios path: archive (arc, entry) or host path */
 static int resolve(const char *path, Psarc **arc, const char **inner, char *host, size_t cap) {
     *arc = NULL;
-    for (int i = 0; i < g_nmounts; i++) {
+    /* Several archives can share one mount point ("app0:"), so pick the one that really holds the path;
+     * otherwise fall back to the host file system. A point ending in ':' or '/' already is a separator. */
+    for (int i = g_nmounts - 1; i >= 0; i--) {
         FMount *m = &g_mounts[i];
-        if (!strncmp(path, m->point, m->len) && (path[m->len] == '/' || path[m->len] == 0 || m->point[m->len - 1] == '/')) {
-            *arc = m->arc; *inner = path + m->len;
-            return 1;
-        }
+        if (strncmp(path, m->point, m->len)) continue;
+        char last = m->point[m->len - 1];
+        if (!(path[m->len] == '/' || path[m->len] == 0 || last == '/' || last == ':')) continue;
+        const char *rest = path + m->len;
+        while (*rest == '/') rest++;
+        if (!*rest && last == ':') continue;   /* the device root stays on the host */
+        if (psarc_find(m->arc, rest) >= 0 || psarc_is_dir(m->arc, rest)) { *arc = m->arc; *inner = rest; return 1; }
     }
     io_translate(path, host, cap);
     return 0;
@@ -482,7 +487,7 @@ static void f_ArchiveMountSync(GuestCtx *c) {
     if (resolve(arcpath, &inarc, &inner, host, sizeof host)) { RT_LOGE("fios: nested archive mount unsupported (%s)", arcpath); RET(FIOS_ERROR_BAD_PATH); return; }
     Psarc *a = psarc_open(host);
     RT_LOGI("sceFiosArchiveMountSync(%s -> %s) host %s : %s", arcpath, point, host, a ? "ok" : "FAILED");
-    if (!a || g_nmounts >= 16) { RET(FIOS_ERROR_NOENT); return; }
+    if (!a || g_nmounts >= 64) { RET(FIOS_ERROR_NOENT); return; }
     int32_t fh = fh_new();
     FMount *m = &g_mounts[g_nmounts++];
     snprintf(m->point, sizeof m->point, "%s", point);

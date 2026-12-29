@@ -89,3 +89,13 @@
 #define GXM_NID_sceGxmUnmapFragmentUsseMemory 0x80ccedbb
 #define GXM_NID_sceGxmUnmapMemory 0x828c68e8
 #define GXM_NID_sceGxmUnmapVertexUsseMemory 0x99134f5
+#define GXM_NID_sceGxmColorSurfaceInitDisabled 0x613639fa
+#define GXM_NID_sceGxmDepthStencilSurfaceInitDisabled 0xa41db0d6
+#define GXM_NID_sceGxmProgramFindParameterBySemantic 0x633caa54
+#define GXM_NID_sceGxmProgramIsNativeColorUsed 0xa4297e57
+#define GXM_NID_sceGxmProgramParameterGetComponentCount 0xbd2998d1
+#define GXM_NID_sceGxmProgramParameterIsSamplerCube 0xf7aa978b
+#define GXM_NID_sceGxmTextureInitCube 0x11dc8dc9
+#define GXM_NID_sceGxmTextureGetType 0xf65d4917
+#define GXM_NID_sceGxmTextureSetFormat 0xfc943596
+#define GXM_NID_sceGxmTextureGetMipmapCount 0xf7b7b1e4

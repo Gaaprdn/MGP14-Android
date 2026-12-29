@@ -121,6 +121,15 @@ static void x_sceGxmDepthStencilSurfaceSetBackgroundStencil(GuestCtx *c) { uint3
 static void x_sceGxmDepthStencilSurfaceSetForceLoadMode(GuestCtx *c) { uint32_t s = ARG(0); if (s) W32(c, s, (R32(c, s) & ~2u) | (ARG(1) & 2u)); }
 static void x_sceGxmDepthStencilSurfaceSetForceStoreMode(GuestCtx *c) { uint32_t s = ARG(0); if (s) W32(c, s, (R32(c, s) & ~4u) | (ARG(1) & 4u)); }
 
+static void x_sceGxmColorSurfaceInitDisabled(GuestCtx *c) {
+    uint32_t s = ARG(0); if (!s) { RET(GXM_ERR_INVALID_POINTER); return; }
+    memset(H(s), 0, 48); RET(0);   /* no magic word: read_color() treats it as "no colour surface" */
+}
+static void x_sceGxmDepthStencilSurfaceInitDisabled(GuestCtx *c) {
+    uint32_t s = ARG(0); if (!s) { RET(GXM_ERR_INVALID_POINTER); return; }
+    memset(H(s), 0, 20); W32(c, s + 12, rt_f2u(1.0f)); RET(0);
+}
+
 static bool read_color(GuestCtx *c, uint32_t s, SurfaceDesc &d) {
     if (!s || R32(c, s + 44) != 0x47585343u) return false;
     d.data = R32(c, s); d.width = R32(c, s + 4); d.height = R32(c, s + 8); d.stride = R32(c, s + 12); d.format = R32(c, s + 16); d.type = R32(c, s + 20); d.gamma = R32(c, s + 24);
@@ -128,7 +137,7 @@ static bool read_color(GuestCtx *c, uint32_t s, SurfaceDesc &d) {
 }
 static bool read_depth(GuestCtx *c, uint32_t s, DepthDesc &d) {
     if (!s) return false;
-    uint32_t z = R32(c, s); d.format = z & ~0x7u; d.flags = z & 7u; d.depth_data = R32(c, s + 4); d.stencil_data = R32(c, s + 8); d.bg_depth = rt_u2f(R32(c, s + 12));
+    uint32_t z = R32(c, s); if (!z && !R32(c, s + 4) && !R32(c, s + 8)) return false; d.format = z & ~0x7u; d.flags = z & 7u; d.depth_data = R32(c, s + 4); d.stencil_data = R32(c, s + 8); d.bg_depth = rt_u2f(R32(c, s + 12));
     uint32_t bc = R32(c, s + 16); d.type = bc & 0xFF0000FFu; d.bg_stencil = (uint8_t)((bc >> 8) & 0xFF); d.valid = true; return true;
 }
 
@@ -320,6 +329,10 @@ static void x__sceGxmProgramFindParameterBySemantic(GuestCtx *c) {
     }
     RET(0);
 }
+static void x_sceGxmProgramFindParameterBySemantic(GuestCtx *c) { x__sceGxmProgramFindParameterBySemantic(c); }
+static void x_sceGxmProgramIsNativeColorUsed(GuestCtx *c) { uint32_t p = ARG(0); RET(p && (((const GxpHeader *)H(p))->program_flags & (1u << 6)) ? 1 : 0); }
+static void x_sceGxmProgramParameterGetComponentCount(GuestCtx *c) { uint32_t p = ARG(0); RET(p ? ((const GxpParam *)H(p))->comps() : 0); }
+static void x_sceGxmProgramParameterIsSamplerCube(GuestCtx *c) { uint32_t p = ARG(0); RET(p ? (((const GxpParam *)H(p))->semantic_index >> 4) & 1 : 0); }
 static void x_sceGxmProgramParameterGetCategory(GuestCtx *c) { RET(((const GxpParam *)H(ARG(0)))->category()); }
 static void x_sceGxmProgramParameterGetResourceIndex(GuestCtx *c) { RET(((const GxpParam *)H(ARG(0)))->resource_index); }
 static void x_sceGxmProgramParameterIsRegFormat(GuestCtx *c) {
@@ -414,6 +427,16 @@ static void x_sceGxmTextureInitSwizzled(GuestCtx *c) {
     RET(tex_init_common(c, GXM_TT_SWIZZLED, 0));
 }
 static void x_sceGxmTextureInitTiled(GuestCtx *c) { RET(tex_init_common(c, GXM_TT_TILED, 0)); }
+static void x_sceGxmTextureInitCube(GuestCtx *c) {
+    uint32_t w = ARG(3), h = ARG(4); if (!w || !h || (w & (w - 1)) || (h & (h - 1))) { RET(GXM_ERR_INVALID_ALIGNMENT); return; }
+    RET(tex_init_common(c, GXM_TT_CUBE, 0));
+}
+static void x_sceGxmTextureGetType(GuestCtx *c) { uint32_t t = ARG(0); RET(t ? getb(TW(c, t)[1], 29, 3) << 29 : 0); }
+static void x_sceGxmTextureSetFormat(GuestCtx *c) {
+    uint32_t t = ARG(0), fmt = ARG(1); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; }
+    uint32_t *cw = TW(c, t);
+    setb(cw[0], 31, 1, fmt >> 31); setb(cw[1], 24, 5, (fmt >> 24) & 0x1F); setb(cw[3], 28, 3, (fmt >> 12) & 7); RET(0);
+}
 static void x_sceGxmTextureSetData(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; } uint32_t *cw = TW(c, t); cw[2] = (cw[2] & 3u) | (ARG(1) & ~3u); RET(0); }
 static void x_sceGxmTextureSetMinFilter(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; } uint32_t *cw = TW(c, t); if (getb(cw[1], 29, 3) == (GXM_TT_LINEAR_STRIDED >> 29)) { RET(GXM_ERR_UNSUPPORTED); return; } setb(cw[0], 10, 2, ARG(1)); RET(0); }
 static void x_sceGxmTextureSetMagFilter(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; } setb(TW(c, t)[0], 12, 2, ARG(1)); RET(0); }
@@ -427,6 +450,8 @@ static void x_sceGxmTextureGetFormat(GuestCtx *c) { uint32_t t = ARG(0); if (!t)
 static void x_sceGxmTextureGetWidth(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(0); return; } TexInfo ti; tex_parse(TW(c, t), ti); RET(ti.width); }
 static void x_sceGxmTextureGetHeight(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(0); return; } TexInfo ti; tex_parse(TW(c, t), ti); RET(ti.height); }
 static void x_sceGxmTextureGetMipmapCountUnsafe(GuestCtx *c) { uint32_t t = ARG(0); RET(t ? ((getb(TW(c, t)[0], 17, 4) + 1) & 15) : 0); }
+
+static void x_sceGxmTextureGetMipmapCount(GuestCtx *c) { x_sceGxmTextureGetMipmapCountUnsafe(c); }
 
 /* ================================================================================================ */
 /* display queue / sceDisplay                                                                        */
@@ -462,6 +487,7 @@ extern "C" const RtExport rt_exports_gxm[] = {
     X(sceGxmTextureSetMinFilter), X(sceGxmTextureSetMagFilter), X(sceGxmTextureSetMipFilter), X(sceGxmTextureSetLodBias), X(sceGxmTextureSetGammaMode),
     X(sceGxmTextureSetUAddrModeSafe), X(sceGxmTextureSetVAddrModeSafe), X(sceGxmTextureGetData), X(sceGxmTextureGetFormat), X(sceGxmTextureGetWidth),
     X(sceGxmTextureGetHeight), X(sceGxmTextureGetMipmapCountUnsafe), X(sceGxmDisplayQueueAddEntry), X(sceGxmDisplayQueueFinish),
+    X(sceGxmColorSurfaceInitDisabled), X(sceGxmDepthStencilSurfaceInitDisabled), X(sceGxmProgramFindParameterBySemantic), X(sceGxmProgramIsNativeColorUsed), X(sceGxmProgramParameterGetComponentCount), X(sceGxmProgramParameterIsSamplerCube), X(sceGxmTextureInitCube), X(sceGxmTextureGetType), X(sceGxmTextureSetFormat), X(sceGxmTextureGetMipmapCount), 
     X(sceDisplaySetFrameBuf), X(sceDisplayWaitSetFrameBufMulti), X(sceDisplayWaitSetFrameBuf),
     { 0, 0, 0 }
 };
