@@ -1,5 +1,5 @@
 """Function discovery: entry points + exidx + BL/BLX closure + data pointer scan + Ghidra metadata merge."""
-import json, os, struct
+import bisect, json, os, struct
 from cfg import Decoder, CFGBuilder
 
 META = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'meta')
@@ -134,9 +134,24 @@ class Discovery:
             if self.verbose:
                 print('ghidra functions.json:', len(gh))
 
+    def _mid_insn(self, a):
+        """True if a is the second half of a 32-bit Thumb instruction, decoding from the exidx start."""
+        if self._starts is None:
+            self._starts = sorted(x & ~1 for x in self.im.exidx_functions())
+        i = bisect.bisect_right(self._starts, a) - 1
+        if i < 0:
+            return False
+        p = self._starts[i]
+        while p < a:
+            hw = (self.im.u32(p & ~3) >> (8 * (p & 2))) & 0xffff
+            p += 4 if (hw >> 11) >= 0x1d else 2
+        return p != a
+
     def scan_data(self):
         im = self.im
         cnt = 0
+        skipped = 0
+        self._starts = None
         for s in im.segs:
             d = s.data
             for o in range(0, len(d) - 3, 4):
@@ -147,9 +162,14 @@ class Discovery:
                         if a in self.funcs:
                             self.source[a].add('data')
                         continue
+                    if self._mid_insn(a):   # data that only looks like a function pointer
+                        skipped += 1
+                        continue
                     if self._plausible(a, True):
                         if self.add(w, 'data', weak=True):
                             cnt += 1
+        if self.verbose:
+            print('data-scan: skipped %d mid-instruction candidates' % skipped)
         return cnt
 
     def closure(self):
