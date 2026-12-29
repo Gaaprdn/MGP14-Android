@@ -536,6 +536,28 @@ static void l_mtx_dtor(GuestCtx *c) {
 /* ---------------- extra string / wide string (16-bit wchar_t) ---------------- */
 #define WSTR(a) ((uint16_t *)G2H(a))
 static uint32_t wlen16(const uint16_t *w) { uint32_t n = 0; while (w[n]) n++; return n; }
+/* llabs: 64-bit argument and result in r0:r1. */
+static void l_llabs(GuestCtx *c) { uint64_t v = ARG64(0); if ((int64_t)v < 0) v = 0 - v; RET64(v); }
+/* mbstowcs / wcstombs: "C" locale, one byte <-> one 16-bit unit. */
+static void l_mbstowcs(GuestCtx *c) {
+    uint32_t dst = ARG(0), n = ARG(2), i = 0;
+    const uint8_t *s = (const uint8_t *)G2H(ARG(1));
+    if (!dst) { RET(strlen((const char *)s)); return; }
+    uint16_t *d = WSTR(dst);
+    for (; i < n; i++) { d[i] = s[i]; if (!s[i]) break; }
+    RET(i);
+}
+static void l_wcstombs(GuestCtx *c) {
+    uint32_t dst = ARG(0), n = ARG(2), i = 0;
+    const uint16_t *s = WSTR(ARG(1));
+    uint8_t *d = dst ? (uint8_t *)G2H(dst) : NULL;
+    for (; !d || i < n; i++) {
+        if (s[i] > 0xff) { RET(-1); return; }   /* not representable */
+        if (d) d[i] = (uint8_t)s[i];
+        if (!s[i]) break;
+    }
+    RET(i);
+}
 static void l_wcscpy(GuestCtx *c) { memmove(WSTR(ARG(0)), WSTR(ARG(1)), (wlen16(WSTR(ARG(1))) + 1) * 2); RET(ARG(0)); }
 static void l_wcsncpy(GuestCtx *c) {
     uint16_t *d = WSTR(ARG(0)); const uint16_t *s = WSTR(ARG(1));
@@ -613,6 +635,7 @@ const RtExport rt_exports_core_libc[] = {
     E(_ZNSt6_MutexC1Ev, l_dtor_this), E(_ZNSt6_MutexD1Ev, l_mtx_dtor), E(_ZNSt6_Mutex5_LockEv, l_mtx_lock),
     E(_ZNSt6_Mutex7_UnlockEv, l_mtx_unlock), E(_ZNSt8ios_base4InitD1Ev, l_dtor_this), E(_ZNSt6_WinitD1Ev, l_dtor_this),
     E(wcscpy, l_wcscpy), E(wcsncpy, l_wcsncpy), E(wcscmp, l_wcscmp), E(wcschr, l_wcschr), E(wcsstr, l_wcsstr),
+    E(llabs, l_llabs), E(mbstowcs, l_mbstowcs), E(wcstombs, l_wcstombs),
     E(wmemcpy, l_wmemmove), E(wmemmove, l_wmemmove), E(strcasecmp, l_strcasecmp), E(strncasecmp, l_strncasecmp),
     E(strdup, l_strdup), E(truncf, m_truncf), E(tanhf, m_tanhf), E(atanf, m_atanf), E(ldexpf, m_ldexpf),
     /* sceClib */
