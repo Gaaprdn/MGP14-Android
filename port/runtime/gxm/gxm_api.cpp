@@ -432,13 +432,25 @@ static void x_sceGxmShaderPatcherGetProgramFromId(GuestCtx *c) {
     Program *pr = get_h<Program>(ARG(0), HT_PROGRAM);
     RET(pr ? pr->guest : 0);
 }
+/* Same problem as fragment programs below: the game creates vertex programs over and over. A new object means a new id, and the id is part of the
+ * pipeline key, so every re-creation built another Vulkan pipeline (~29000 after 40 s, then the display stalled). Dedupe by (program, attributes, streams). */
+static std::unordered_map<std::string, uint32_t> s_vp_cache;
 static void x_sceGxmShaderPatcherCreateVertexProgram(GuestCtx *c) {
     Program *pr = get_h<Program>(ARG(1), HT_PROGRAM); uint32_t out = ARG(6);
     if (!pr || !out) { RET(GXM_ERR_INVALID_POINTER); return; }
+    uint32_t na = ARG(3), ns = ARG(5), pid = ARG(1);
+    std::string key((const char *)&pid, 4);
+    uint32_t an = ARG(2) ? na : 0, sn = ARG(4) ? ns : 0;
+    key.append((const char *)&an, 4);
+    if (an) key.append((const char *)H(ARG(2)), (size_t)an * 8);   /* SceGxmVertexAttribute: 8 bytes */
+    if (sn) key.append((const char *)H(ARG(4)), (size_t)sn * 4);   /* SceGxmVertexStream: 4 bytes */
+    {   std::lock_guard<std::mutex> lk(s_hmu);
+        auto it = s_vp_cache.find(key);
+        if (it != s_vp_cache.end() && s_handles.count(it->second)) { W32(c, out, it->second); RET(0); return; } }
     VertexProgram *vp = new VertexProgram(); vp->prog = pr; vp->id = s_prog_ids++;
-    uint32_t na = ARG(3), ns = ARG(5);
     vk_build_vertex_input(*vp, ARG(2) ? H(ARG(2)) : nullptr, ARG(2) ? na : 0, ARG(4) ? H(ARG(4)) : nullptr, ARG(4) ? ns : 0);
     uint32_t hv = new_handle(vp, HT_VP); if (!hv) { delete vp; RET(GXM_ERR_OUT_OF_MEMORY); return; }
+    { std::lock_guard<std::mutex> lk(s_hmu); s_vp_cache[key] = hv; if (s_vp_cache.size() % 64 == 0) GXM_LOGI("%u unique vertex programs", (unsigned)s_vp_cache.size()); }
     W32(c, out, hv); RET(0);
 }
 /* The game calls CreateFragmentProgram for (nearly) every draw; the real SDK returns the same refcounted object for identical parameters.
