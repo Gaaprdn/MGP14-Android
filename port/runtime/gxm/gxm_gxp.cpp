@@ -1,4 +1,5 @@
 /* gxm_gxp.cpp - GXP program header parsing, parameter queries support, shader (SPIR-V) module loading. */
+#include <sys/stat.h>
 #include "gxm_vk_internal.h"
 #ifndef GR_ANDROID_BOOTSTRAP
 #include <sys/stat.h>
@@ -176,6 +177,13 @@ Program *gxp_register(uint32_t guest_addr) {
             std::string lp = std::string(dr) + "/missing_shaders.txt";
             FILE *f = fopen(lp.c_str(), "a");
             if (f) { fprintf(f, "%s %s\n", name, pr->fragment ? "fragment" : "vertex"); fclose(f); }
+            /* keep the program itself so it can be translated offline (game data: keep private) */
+            std::string dir = std::string(dr) + "/gxp_dump";
+            mkdir(dir.c_str(), 0777);
+            if (h->size > sizeof *h && h->size < (1u << 20)) {
+                FILE *g = fopen((dir + "/" + name + ".gxp").c_str(), "wb");
+                if (g) { fwrite(h, 1, h->size, g); fclose(g); }
+            }
         }
     } else {
         GXM_LOGD("shader %s (%s) loaded", name, pr->fragment ? "fragment" : "vertex");
