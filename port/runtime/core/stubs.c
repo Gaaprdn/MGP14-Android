@@ -664,6 +664,16 @@ static void ngs_VoiceInfo(GuestCtx *c) {
     RET(0);
 }
 static void ngs_StateData(GuestCtx *c) { if (ARG(2)) memset(G2H(ARG(2)), 0, ARG(3)); RET(0); }
+/* route info { s32 out_channels, in_channels; float vol[2][2]; }: SCREAM asserts out_channels is 1 or 2 */
+static void ngs_PatchGetInfo(GuestCtx *c) {
+    uint32_t info = ARG(1);
+    if (info) {
+        W32(c, info, 2); W32(c, info + 4, 2);
+        W32(c, info + 8, 0x3f800000u); W32(c, info + 12, 0);
+        W32(c, info + 16, 0); W32(c, info + 20, 0x3f800000u);
+    }
+    RET(0);
+}
 static void ngs_PatchCreate(GuestCtx *c) { if (ARG(1)) W32(c, ARG(1), rt_galloc(16, 16)); RET(0); }
 static void ngs_OutputPatch(GuestCtx *c) { if (ARG(3)) W32(c, ARG(3), ngs_scratch()); RET(0); }
 
@@ -744,7 +754,7 @@ const RtExport rt_exports_core_stubs[] = {
     E(sceNgsModuleGetNumPresets, ret0),
     E(sceNgsModuleGetPreset, ret0),
     E(sceNgsPatchCreateRouting, ngs_PatchCreate),
-    E(sceNgsPatchGetInfo, ret0),
+    E(sceNgsPatchGetInfo, ngs_PatchGetInfo),
     E(sceNgsPatchRemoveRouting, ret0),
     E(sceNgsRackGetRequiredMemorySize, ngs_RackSize),
     E(sceNgsRackGetVoiceHandle, ngs_VoiceHandle),

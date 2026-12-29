@@ -211,9 +211,8 @@ static void x_sceGxmSetViewportEnable(GuestCtx *c) { Ctx *cx = CTXARG(0); if (cx
 static void x_sceGxmSetBackStencilFunc(GuestCtx *c) { (void)c; }
 static void x_sceGxmSetBackStencilRef(GuestCtx *c) { (void)c; }
 static void x_sceGxmSetBackDepthBias(GuestCtx *c) { (void)c; }
-/* Only the NULL (reset) form is supported; precomputed states are not implemented. */
-static void x_sceGxmSetPrecomputedVertexState(GuestCtx *c) { if (ARG(1)) GXM_LOGW("precomputed vertex state 0x%08x ignored", ARG(1)); }
-static void x_sceGxmSetPrecomputedFragmentState(GuestCtx *c) { if (ARG(1)) GXM_LOGW("precomputed fragment state 0x%08x ignored", ARG(1)); }
+static void x_sceGxmSetPrecomputedVertexState(GuestCtx *c) { Ctx *cx = CTXARG(0); if (cx) cx->pre[0] = ARG(1); }
+static void x_sceGxmSetPrecomputedFragmentState(GuestCtx *c) { Ctx *cx = CTXARG(0); if (cx) cx->pre[1] = ARG(1); }
 static void x_sceGxmVertexProgramGetProgram(GuestCtx *c) {
     VertexProgram *vp = get_h<VertexProgram>(ARG(0), HT_VP);
     RET(vp && vp->prog ? vp->prog->guest : 0);
@@ -238,9 +237,71 @@ static void x_sceGxmSetFrontVisibilityTestIndex(GuestCtx *c) { Ctx *cx = CTXARG(
 static void x_sceGxmSetFrontVisibilityTestOp(GuestCtx *c) { Ctx *cx = CTXARG(0); if (cx) cx->vis_op = ARG(1); }
 static void x_sceGxmSetVisibilityBuffer(GuestCtx *c) { Ctx *cx = CTXARG(0); if (!cx) { RET(GXM_ERR_INVALID_POINTER); return; } cx->vis_buffer = ARG(1); cx->vis_stride = ARG(2); RET(0); }
 
+/* ---- precomputed state ----
+ * guest struct (private): w0 magic, w1 memBlock (16 bytes per texture unit), w2 program handle, w3 default uniform buffer, w4 texture mask */
+enum : uint32_t { PRE_MAGIC = 0x50524530u };
+static Program *pre_program(uint32_t h, int stage) {
+    if (stage) { FragmentProgram *p = get_h<FragmentProgram>(h, HT_FP); return p ? p->prog : nullptr; }
+    VertexProgram *p = get_h<VertexProgram>(h, HT_VP); return p ? p->prog : nullptr;
+}
+static uint32_t pre_units(const Program *pr) {   /* highest sampler unit + 1 */
+    if (!pr || !pr->hdr) return 0;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < pr->hdr->parameter_count; i++) {
+        const GxpParam *pa = gxp_param(pr->hdr, i);
+        if (pa && pa->category() == GXM_PARAM_SAMPLER && pa->resource_index < GXM_MAX_TEX && pa->resource_index + 1 > n) n = pa->resource_index + 1;
+    }
+    return n;
+}
+static void apply_pre(GuestCtx *c, Ctx &cx, int stage) {
+    uint32_t s = cx.pre[stage]; if (!s || R32(c, s) != PRE_MAGIC) return;
+    uint32_t mem = R32(c, s + 4), h = R32(c, s + 8), ub = R32(c, s + 12), mask = R32(c, s + 16);
+    if (!stage && !cx.vp) cx.vp = get_h<VertexProgram>(h, HT_VP);
+    if (stage && !cx.fp) cx.fp = get_h<FragmentProgram>(h, HT_FP);
+    if (ub) cx.ub[stage][GXM_DEFAULT_UB] = ub;
+    for (uint32_t i = 0; i < GXM_MAX_TEX; i++) if (mask & (1u << i)) {
+        memcpy(stage ? cx.ftex[i] : cx.vtex[i], H(mem + 16 * i), 16); (stage ? cx.ftex_set : cx.vtex_set)[i] = true;
+    }
+}
+static void pre_size(GuestCtx *c, int stage) { RET(pre_units(pre_program(ARG(0), stage)) * 16); }
+static void pre_init(GuestCtx *c, int stage) {
+    uint32_t s = ARG(0), h = ARG(1), mem = ARG(2);
+    if (!s || !pre_program(h, stage)) { RET(GXM_ERR_INVALID_POINTER); return; }
+    W32(c, s, PRE_MAGIC); W32(c, s + 4, mem); W32(c, s + 8, h); W32(c, s + 12, 0); W32(c, s + 16, 0); RET(0);
+}
+static void pre_set_ub(GuestCtx *c) {
+    uint32_t s = ARG(0); if (!s || R32(c, s) != PRE_MAGIC) { RET(GXM_ERR_INVALID_POINTER); return; }
+    W32(c, s + 12, ARG(1)); RET(0);
+}
+static void pre_set_tex(GuestCtx *c, int stage) {
+    uint32_t s = ARG(0), i = ARG(1), t = ARG(2); if (!s || R32(c, s) != PRE_MAGIC) { RET(GXM_ERR_INVALID_POINTER); return; }
+    uint32_t mem = R32(c, s + 4), mask = R32(c, s + 16);
+    if (!mem || i >= pre_units(pre_program(R32(c, s + 8), stage))) { RET(GXM_ERR_INVALID_VALUE); return; }
+    if (t) { memcpy(H(mem + 16 * i), H(t), 16); mask |= 1u << i; } else mask &= ~(1u << i);
+    W32(c, s + 16, mask); RET(0);
+}
+static void x_sceGxmGetPrecomputedVertexStateSize(GuestCtx *c) { pre_size(c, 0); }
+static void x_sceGxmGetPrecomputedFragmentStateSize(GuestCtx *c) { pre_size(c, 1); }
+static void x_sceGxmPrecomputedVertexStateInit(GuestCtx *c) { pre_init(c, 0); }
+static void x_sceGxmPrecomputedFragmentStateInit(GuestCtx *c) { pre_init(c, 1); }
+static void x_sceGxmPrecomputedVertexStateSetDefaultUniformBuffer(GuestCtx *c) { pre_set_ub(c); }
+static void x_sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer(GuestCtx *c) { pre_set_ub(c); }
+static void x_sceGxmPrecomputedVertexStateSetTexture(GuestCtx *c) { pre_set_tex(c, 0); }
+static void x_sceGxmPrecomputedFragmentStateSetTexture(GuestCtx *c) { pre_set_tex(c, 1); }
+
 static void x_sceGxmDraw(GuestCtx *c) {
     Ctx *cx = CTXARG(0); if (!cx) { RET(GXM_ERR_INVALID_POINTER); return; }
-    RET(vk_draw(*cx, ARG(1), ARG(2), ARG(3), ARG(4)));
+    if (!cx->pre[0] && !cx->pre[1]) { RET(vk_draw(*cx, ARG(1), ARG(2), ARG(3), ARG(4))); return; }
+    /* The precomputed state overrides textures / default uniform buffer for this draw only; the context state comes back afterwards. */
+    VertexProgram *vp = cx->vp; FragmentProgram *fp = cx->fp;
+    uint32_t ub0 = cx->ub[0][GXM_DEFAULT_UB], ub1 = cx->ub[1][GXM_DEFAULT_UB];
+    uint32_t vt[GXM_MAX_TEX][4], ft[GXM_MAX_TEX][4]; bool vs[GXM_MAX_TEX], fs[GXM_MAX_TEX];
+    memcpy(vt, cx->vtex, sizeof vt); memcpy(ft, cx->ftex, sizeof ft); memcpy(vs, cx->vtex_set, sizeof vs); memcpy(fs, cx->ftex_set, sizeof fs);
+    apply_pre(c, *cx, 0); apply_pre(c, *cx, 1); cx->tex_gen++;
+    int r = vk_draw(*cx, ARG(1), ARG(2), ARG(3), ARG(4));
+    cx->vp = vp; cx->fp = fp; cx->ub[0][GXM_DEFAULT_UB] = ub0; cx->ub[1][GXM_DEFAULT_UB] = ub1;
+    memcpy(cx->vtex, vt, sizeof vt); memcpy(cx->ftex, ft, sizeof ft); memcpy(cx->vtex_set, vs, sizeof vs); memcpy(cx->ftex_set, fs, sizeof fs); cx->tex_gen++;
+    RET(r);
 }
 
 static int reserve_default(GuestCtx *c, bool frag) {
@@ -504,5 +565,6 @@ extern "C" const RtExport rt_exports_gxm[] = {
     X(sceGxmColorSurfaceInitDisabled), X(sceGxmDepthStencilSurfaceInitDisabled), X(sceGxmProgramFindParameterBySemantic), X(sceGxmProgramIsNativeColorUsed), X(sceGxmProgramParameterGetComponentCount), X(sceGxmProgramParameterIsSamplerCube), X(sceGxmTextureInitCube), X(sceGxmTextureGetType), X(sceGxmTextureSetFormat), X(sceGxmTextureGetMipmapCount), 
     X(sceGxmSetViewportEnable), X(sceGxmSetBackStencilFunc), X(sceGxmSetBackStencilRef), X(sceGxmSetBackDepthBias), X(sceGxmSetPrecomputedVertexState), X(sceGxmSetPrecomputedFragmentState), X(sceGxmVertexProgramGetProgram), X(sceDisplayWaitVblankStart), 
     X(sceDisplaySetFrameBuf), X(sceDisplayWaitSetFrameBufMulti), X(sceDisplayWaitSetFrameBuf),
+    X(sceGxmPrecomputedVertexStateSetTexture), X(sceGxmPrecomputedFragmentStateSetTexture), X(sceGxmGetPrecomputedVertexStateSize), X(sceGxmGetPrecomputedFragmentStateSize), X(sceGxmPrecomputedVertexStateInit), X(sceGxmPrecomputedFragmentStateInit), X(sceGxmPrecomputedVertexStateSetDefaultUniformBuffer), X(sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer), { GXM_NID_sceGxmTextureSetUAddrMode, "sceGxmTextureSetUAddrMode", x_sceGxmTextureSetUAddrModeSafe }, { GXM_NID_sceGxmTextureSetVAddrMode, "sceGxmTextureSetVAddrMode", x_sceGxmTextureSetVAddrModeSafe }, 
     { 0, 0, 0 }
 };
