@@ -1,0 +1,23 @@
+name: Hapus file nyasar
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  hapus:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hapus salinan nyasar
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Hanya salinan fix yang salah tempat. port/port/recomp dan port/port/shadertool SENGAJA dibiarkan.
+          git rm -r -q --ignore-unmatch -- port/motogp14-lengkap port/port/android port/port/runtime
+          if git diff --cached --quiet; then echo "Tidak ada yang perlu dihapus."; exit 0; fi
+          git diff --cached --name-status
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Hapus file nyasar"
+          git pull --rebase
+          git push
