@@ -289,18 +289,42 @@ static void x_sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer(GuestCtx *c)
 static void x_sceGxmPrecomputedVertexStateSetTexture(GuestCtx *c) { pre_set_tex(c, 0); }
 static void x_sceGxmPrecomputedFragmentStateSetTexture(GuestCtx *c) { pre_set_tex(c, 1); }
 
-static void x_sceGxmDraw(GuestCtx *c) {
-    Ctx *cx = CTXARG(0); if (!cx) { RET(GXM_ERR_INVALID_POINTER); return; }
-    if (!cx->pre[0] && !cx->pre[1]) { RET(vk_draw(*cx, ARG(1), ARG(2), ARG(3), ARG(4))); return; }
+static int draw_common(GuestCtx *c, Ctx *cx, uint32_t prim, uint32_t fmt, uint32_t data, uint32_t count) {
+    if (!cx->pre[0] && !cx->pre[1]) return vk_draw(*cx, prim, fmt, data, count);
     /* The precomputed state overrides textures / default uniform buffer for this draw only; the context state comes back afterwards. */
     VertexProgram *vp = cx->vp; FragmentProgram *fp = cx->fp;
     uint32_t ub0 = cx->ub[0][GXM_DEFAULT_UB], ub1 = cx->ub[1][GXM_DEFAULT_UB];
     uint32_t vt[GXM_MAX_TEX][4], ft[GXM_MAX_TEX][4]; bool vs[GXM_MAX_TEX], fs[GXM_MAX_TEX];
     memcpy(vt, cx->vtex, sizeof vt); memcpy(ft, cx->ftex, sizeof ft); memcpy(vs, cx->vtex_set, sizeof vs); memcpy(fs, cx->ftex_set, sizeof fs);
     apply_pre(c, *cx, 0); apply_pre(c, *cx, 1); cx->tex_gen++;
-    int r = vk_draw(*cx, ARG(1), ARG(2), ARG(3), ARG(4));
+    int r = vk_draw(*cx, prim, fmt, data, count);
     cx->vp = vp; cx->fp = fp; cx->ub[0][GXM_DEFAULT_UB] = ub0; cx->ub[1][GXM_DEFAULT_UB] = ub1;
     memcpy(cx->vtex, vt, sizeof vt); memcpy(cx->ftex, ft, sizeof ft); memcpy(cx->vtex_set, vs, sizeof vs); memcpy(cx->ftex_set, fs, sizeof fs); cx->tex_gen++;
+    return r;
+}
+
+static void x_sceGxmDraw(GuestCtx *c) {
+    Ctx *cx = CTXARG(0); if (!cx) { RET(GXM_ERR_INVALID_POINTER); return; }
+    RET(draw_common(c, cx, ARG(1), ARG(2), ARG(3), ARG(4)));
+}
+/* (context, primType, indexType, indexData, indexCount, indexWrap): the indices restart every indexWrap indices and each pass is one instance.
+ * Drawn as one call per instance, with the per-instance vertex streams advanced by their stride. */
+static void x_sceGxmDrawInstanced(GuestCtx *c) {
+    Ctx *cx = CTXARG(0); if (!cx) { RET(GXM_ERR_INVALID_POINTER); return; }
+    const uint32_t prim = ARG(1), fmt = ARG(2), data = ARG(3), count = ARG(4), wrap = ARG(5);
+    if (!wrap) { RET(GXM_ERR_INVALID_VALUE); return; }
+    VertexProgram *vp = cx->pre[0] ? nullptr : cx->vp;
+    if (cx->pre[0]) { RET(draw_common(c, cx, prim, fmt, data, wrap < count ? wrap : count)); return; }   /* precomputed vertex state: first instance only */
+    if (!vp) { RET(GXM_ERR_NULL_PROGRAM); return; }
+    uint32_t saved[GXM_MAX_STREAMS]; memcpy(saved, cx->streams, sizeof saved);
+    uint32_t n = count / wrap; if (n > 4096) n = 4096;
+    int r = 0;
+    for (uint32_t i = 0; i < n && !r; i++) {
+        for (auto &b : vp->binds)
+            if (b.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE && saved[b.binding]) cx->streams[b.binding] = saved[b.binding] + i * b.stride;
+        r = draw_common(c, cx, prim, fmt, data, wrap);
+    }
+    memcpy(cx->streams, saved, sizeof saved);
     RET(r);
 }
 
@@ -565,7 +589,7 @@ extern "C" const RtExport rt_exports_gxm[] = {
     X(sceGxmSetVertexUniformBuffer), X(sceGxmSetFragmentUniformBuffer), X(sceGxmSetFragmentTexture), X(_sceGxmSetVertexTexture), X(sceGxmSetViewport),
     X(sceGxmSetRegionClip), X(sceGxmSetCullMode), X(sceGxmSetFrontPolygonMode), X(sceGxmSetBackPolygonMode), X(sceGxmSetFrontDepthFunc),
     X(sceGxmSetFrontDepthWriteEnable), X(sceGxmSetFrontDepthBias), X(sceGxmSetFrontStencilFunc), X(sceGxmSetFrontStencilRef), X(sceGxmSetFrontFragmentProgramEnable),
-    X(sceGxmSetFrontVisibilityTestEnable), X(sceGxmSetFrontVisibilityTestIndex), X(sceGxmSetFrontVisibilityTestOp), X(sceGxmSetVisibilityBuffer), X(sceGxmDraw),
+    X(sceGxmSetFrontVisibilityTestEnable), X(sceGxmSetFrontVisibilityTestIndex), X(sceGxmSetFrontVisibilityTestOp), X(sceGxmSetVisibilityBuffer), X(sceGxmDraw), X(sceGxmDrawInstanced),
     X(sceGxmReserveVertexDefaultUniformBuffer), X(sceGxmReserveFragmentDefaultUniformBuffer), X(sceGxmSetUniformDataF), X(sceGxmProgramCheck),
     X(sceGxmProgramGetParameterCount), X(sceGxmProgramGetParameter), X(sceGxmProgramFindParameterByName), X(_sceGxmProgramFindParameterBySemantic),
     X(sceGxmProgramParameterGetCategory), X(sceGxmProgramParameterGetResourceIndex), X(sceGxmProgramParameterIsRegFormat), X(sceGxmProgramGetDefaultUniformBufferSize),

@@ -20,6 +20,7 @@
 #define GXM_NID_sceGxmDisplayQueueAddEntry 0xec5c26b5
 #define GXM_NID_sceGxmDisplayQueueFinish 0xb98c5b0d
 #define GXM_NID_sceGxmDraw 0xbc059afc
+#define GXM_NID_sceGxmDrawInstanced 0x14c4e7d3
 #define GXM_NID_sceGxmEndScene 0xfe300e2f
 #define GXM_NID_sceGxmFinish 0x733d8ae
 #define GXM_NID_sceGxmGetNotificationRegion 0x8bde825a

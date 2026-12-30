@@ -1443,6 +1443,29 @@ static int vk_draw_impl(Ctx &c, uint32_t prim, uint32_t idxfmt, uint32_t index_d
     VertexProgram *vp = c.vp; FragmentProgram *fp = c.fp;
     Program *vprog = vp->prog, *fprog = fp->prog;
     const bool fp_on = c.fp_enable;
+    /* TRACE (white screen): every draw in a short window at log time 33 s, including draws that are skipped below. Remove once fixed. */
+    {
+        const double tn = rt_time_us() / 1000000.0;
+        static int lines = 0;
+        if (tn >= 33.0 && tn < 33.1 && lines < 700) {
+            lines++;
+            const BlendInfo &bl = fp->blend;
+            GXM_LOGI("tr: sc=%llu tgt=%08x vs=%016llx fs=%016llx n=%u prim=%08x fp=%d mod=%d/%d fetch=%d blend=%d mask=%x src=%d dst=%d",
+                     (unsigned long long)S.scene_id, S.col->key, (unsigned long long)vprog->hash, (unsigned long long)fprog->hash, count, prim,
+                     (int)fp_on, vprog->module ? 1 : 0, fprog->module ? 1 : 0, (int)fprog->fb_fetch, (int)bl.valid, bl.color_mask, bl.color_src, bl.color_dst);
+            if (fp_on && count <= 6 && c.ub[1][14]) {   /* fade / exposure / tone-map parameters of full-screen quads */
+                float f[8]; memcpy(f, H(c.ub[1][14]), sizeof f);
+                GXM_LOGI("tr:   fub %g %g %g %g | %g %g %g %g", f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
+            }
+            for (int i = 0; i < 16 && fp_on; i++) {
+                if (!((fprog->tex_used >> i) & 1)) continue;
+                if (!c.ftex_set[i]) { GXM_LOGI("tr:   tex%d NOT SET", i); continue; }
+                TexInfo t{}; tex_parse(c.ftex[i], t);
+                uint32_t a = 0, b = 0; auto *rt = t.data ? find_rt(t.data, &a, &b) : nullptr;
+                GXM_LOGI("tr:   tex%d %ux%u data=%08x base=%02x rt=%08x", i, t.width, t.height, t.data, t.base, rt ? rt->key : 0u);
+            }
+        }
+    }
     { static const uint64_t skip_vs = getenv("GXM_SKIP_VS") ? strtoull(getenv("GXM_SKIP_VS"), nullptr, 16) : 0; if (skip_vs && vprog->hash == skip_vs) return GXM_OK; }   /* debug: drop every draw of this vertex program */
     if (!vprog->module || (fp_on && !fprog->module)) { TRACE("draw: SKIP missing module vs=%016llx fs=%016llx", (unsigned long long)vprog->hash, (unsigned long long)fprog->hash); if (g_skip_missing) return GXM_OK; }
     if (!vprog->module || (fp_on && !fprog->module)) return GXM_OK;
