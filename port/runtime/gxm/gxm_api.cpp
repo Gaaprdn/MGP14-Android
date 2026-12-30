@@ -108,7 +108,16 @@ static void x_sceGxmColorSurfaceInit(GuestCtx *c) {
     uint32_t s = ARG(0); if (!s) { RET(GXM_ERR_INVALID_POINTER); return; }
     memset(H(s), 0, 48);
     W32(c, s, ARG(8)); W32(c, s + 4, ARG(5)); W32(c, s + 8, ARG(6)); W32(c, s + 12, ARG(7)); W32(c, s + 16, ARG(1)); W32(c, s + 20, ARG(2)); W32(c, s + 24, 0);
-    W32(c, s + 28, ARG(3) | (ARG(4) << 8)); W32(c, s + 44, 0x47585343u);
+    W32(c, s + 28, ARG(3) | (ARG(4) << 8) | 0x47580000u);   /* 16 bit atas = penanda surface kita */
+    /* Offset 32..47 pada SceGxmColorSurface asli adalah SceGxmTexture (backgroundTex). MotoGP 14 memakai tekstur ini untuk
+     * membaca hasil render 512x512 (baju pembalap). Hanya untuk target persegi linear 8888, supaya jalur layar penuh tidak berubah. */
+    const uint32_t data = ARG(8), fmt = ARG(1), w = ARG(5), h = ARG(6);
+    if (w == h && w <= 1024 && ARG(7) == w && ARG(2) == 0 && !(fmt & 0xF1800000u) && data) {
+        W32(c, s + 32, (2u << 3) | (2u << 6) | (1u << 10) | (1u << 12) | (31u << 21));
+        W32(c, s + 36, (h - 1) | ((w - 1) << 12) | (0x0Cu << 24) | ((GXM_TT_LINEAR >> 29) << 29));
+        W32(c, s + 40, data);
+        W32(c, s + 44, (((fmt >> 20) & 7u) << 28) | (1u << 31));
+    }
     { static int n = 0; if (n < 60) { n++; GXM_LOGI("DBG-RT surf=%08x data=%08x %ux%u stride=%u fmt=%08x type=%08x scale=%u lr=%08x", s, ARG(8), ARG(5), ARG(6), ARG(7), ARG(1), ARG(2), ARG(3), c->r[14]); } }
     RET(0);
 }
@@ -132,7 +141,7 @@ static void x_sceGxmDepthStencilSurfaceInitDisabled(GuestCtx *c) {
 }
 
 static bool read_color(GuestCtx *c, uint32_t s, SurfaceDesc &d) {
-    if (!s || R32(c, s + 44) != 0x47585343u) return false;
+    if (!s || (R32(c, s + 28) >> 16) != 0x4758u) return false;
     d.data = R32(c, s); d.width = R32(c, s + 4); d.height = R32(c, s + 8); d.stride = R32(c, s + 12); d.format = R32(c, s + 16); d.type = R32(c, s + 20); d.gamma = R32(c, s + 24);
     d.scale_mode = R32(c, s + 28) & 0xFFu; d.valid = true; return true;
 }
