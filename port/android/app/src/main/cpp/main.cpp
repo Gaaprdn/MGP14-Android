@@ -1,6 +1,9 @@
 /* Android entry: NativeActivity (android_native_app_glue) -> runtime boot.
  * android_main runs on the glue's own thread; it becomes the runtime's "host main thread":
  * rt_boot() pumps plat_pump_events() (ALooper: lifecycle, input, sensors) until the guest exits. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
 #include "gr_crash.h"
 #include "gr_log.h"
 #include "platform.h"
@@ -119,6 +122,16 @@ void android_main(struct android_app *app) {
     while (!gr_platform_has_window() && !plat_should_quit()) { plat_pump_events(); usleep(10000); }
     gr_log(GR_LOG_INFO, "window ready, booting runtime");
     gr_platform_start_perf_thread();
+
+    /* DIAGNOSTIC (white screen): save the screen and render targets as PNG. Remove once fixed. */
+    {
+        char dump_dir[1100];
+        snprintf(dump_dir, sizeof dump_dir, "%s/dumps", plat_data_root());
+        mkdir(dump_dir, 0777);
+        setenv("GR_DUMP_DIR", dump_dir, 1);
+        setenv("GR_DUMP_FRAMES", "25,35,50", 1);   /* seconds after runtime start */
+        setenv("GR_DUMP_SURFACES", "1", 1);
+    }
 
     int r = rt_boot(&bc);
     gr_log(GR_LOG_INFO, "runtime exited with %d", r);

@@ -818,8 +818,14 @@ static const char *present_mode_name(VkPresentModeKHR mode) {
 
 static bool create_swapchain() {
     int gen = plat_surface_generation();
-    if (V.sc.surf_gen != -1 && gen != V.sc.surf_gen) {   /* surface was lost/recreated: get a new VkSurfaceKHR */
-        destroy_swapchain(); vkDestroySurfaceKHR(V.inst, V.surf, nullptr); uint64_t s = 0;
+    if (plat_should_quit()) return false;   /* window is going away: do not touch the surface */
+    if (V.surf == VK_NULL_HANDLE || (V.sc.surf_gen != -1 && gen != V.sc.surf_gen)) {   /* surface was lost/recreated: get a new VkSurfaceKHR */
+        if (V.surf != VK_NULL_HANDLE) {
+            extern void vk_save_pipeline_cache_if_dirty(); vk_save_pipeline_cache_if_dirty();   /* app may be killed while in background */
+            destroy_swapchain(); vkDestroySurfaceKHR(V.inst, V.surf, nullptr);
+            V.surf = VK_NULL_HANDLE;   /* if creation below fails, never destroy the old handle twice */
+        }
+        uint64_t s = 0;
         if (plat_vk_create_surface(V.inst, &s) != 0) return false; V.surf = (VkSurfaceKHR)s;
     }
     V.sc.surf_gen = gen;
@@ -939,7 +945,7 @@ static void log_mali_profile(unsigned long long now) {
 extern RImg *vkd_find_present_image(const DisplayFB &fb);
 
 bool vk_present(const DisplayFB &fb) {
-    if (!V.dev) return false;
+    if (!V.dev || plat_should_quit()) return false;
     RImg *src = vkd_find_present_image(fb);   /* takes g_be_mu: must happen before pres_mu (debug dumps take pres_mu while inside a scene) */
     std::lock_guard<std::mutex> pl(V.pres_mu);
     if (!src) { GXM_LOGW("present: no image for framebuffer 0x%08x", fb.base); return false; }

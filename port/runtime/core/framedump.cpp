@@ -10,6 +10,9 @@
 extern "C" {
 #include "rt.h"
 }
+#ifndef RT_HAVE_GXM
+#define RT_HAVE_GXM 1   /* nothing else defines it; without this no PNG is written */
+#endif
 #ifdef RT_HAVE_GXM
 bool gxm_debug_readback(uint32_t data_addr, std::vector<uint8_t> *rgba, uint32_t *w, uint32_t *h);
 #endif
@@ -50,6 +53,7 @@ static uint64_t g_frames, g_stat_t;
 static void dump_frame(uint32_t base, const char *tag);
 extern "C" void framedump_all_surfaces(void);
 static void log_scene_stats(void);
+static void dump_surfaces_at(const char *when);
 static void init_once() {
     if (g_inited) return; g_inited = 1;
     if (const char *e = getenv("GR_DUMP_FRAMES")) { for (const char *p = e; *p;) { g_times.push_back(atof(p)); const char *q = strchr(p, ','); if (!q) break; p = q + 1; } }
@@ -82,6 +86,7 @@ static void ov_SetFrameBuf(GuestCtx *c) {
     if (base && g_next < g_times.size() && t >= g_times[g_next]) {
         char tag[32]; snprintf(tag, sizeof tag, "t%05.1fs", t); g_next++;
         dump_frame(base, tag);
+        if (getenv("GR_DUMP_SURFACES")) { log_scene_stats(); dump_surfaces_at(tag); }
     } else if (base && g_stats && rt_time_us() - g_stat_t > 1000000) {
         g_stat_t = rt_time_us();
         RT_LOGI("frames: %llu", (unsigned long long)g_frames);
@@ -121,6 +126,9 @@ static void log_scene_stats(void) {
     char b[1024]; int n = 0;
     for (int k = 0; k < g_nsc && n < 900; k++) n += snprintf(b + n, sizeof b - n, " %08x:%u/%u", g_sc[k].data, g_sc[k].scenes, g_sc[k].draws);
     RT_LOGI("scenes/draws per color surface:%s", b);
+}
+static void dump_surfaces_at(const char *when) {
+    for (int i = 0; i < g_nsurf; i++) { char tag[80]; snprintf(tag, sizeof tag, "%s_surf_%08x", when, g_surf[i]); dump_frame(g_surf[i], tag); }
 }
 extern "C" void framedump_all_surfaces(void) {
     for (int i = 0; i < g_nsurf; i++) { char tag[48]; snprintf(tag, sizeof tag, "surf_%08x", g_surf[i]); dump_frame(g_surf[i], getenv("GR_DUMP_SURFACES") ? tag : nullptr); }
