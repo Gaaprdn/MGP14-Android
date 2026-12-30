@@ -328,6 +328,12 @@ static void touch_data(GuestCtx *c) {
     if (g_tp[port].sampling) n = build_touches((int)port, &in, ids, xs, ys);
     else { PlatInput empty; memset(&empty, 0, sizeof empty); build_touches((int)port, &empty, ids, xs, ys); }
     pthread_mutex_unlock(&g_lock);
+    {   /* diag: apakah game membaca sentuhan */
+        static int calls[2], last[2], logged;
+        if (!calls[port]++) rt_log(RT_LOG_INFO, "diag: game mulai membaca sentuhan port=%u sampling=%d lr=%08x", (unsigned)port, (int)g_tp[port].sampling, (unsigned)c->r[14]);
+        if (n != last[port] && logged < 100) { logged++; rt_log(RT_LOG_INFO, "diag: sentuh port=%u jumlah=%d x=%d y=%d", (unsigned)port, n, n ? xs[0] : -1, n ? ys[0] : -1); }
+        last[port] = n;
+    }
     memset(G2H(addr), 0, 144);
     rt_w64(c, addr, now_us()); rt_w32(c, addr + 8, 0); rt_w32(c, addr + 12, (uint32_t)n);
     for (int i = 0; i < n; i++) {

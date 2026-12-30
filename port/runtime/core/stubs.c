@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 #ifdef _WIN32
 #  include <direct.h>
 #  include <io.h>
@@ -659,16 +660,143 @@ static void ngs_SystemSize(GuestCtx *c) { if (ARG(1)) W32(c, ARG(1), NGS_SIZE); 
 static void ngs_RackSize(GuestCtx *c) { if (ARG(2)) W32(c, ARG(2), NGS_SIZE); RET(0); }
 static void ngs_SystemInit(GuestCtx *c) { if (ARG(3)) W32(c, ARG(3), rt_galloc(16, 16)); RET(0); }
 static void ngs_RackInit(GuestCtx *c) { if (ARG(3)) W32(c, ARG(3), rt_galloc(0x400, 16)); RET(0); }
-/* voice handles are opaque: derived from rack + index so repeated calls do not allocate */
-static void ngs_VoiceHandle(GuestCtx *c) { if (ARG(2)) W32(c, ARG(2), ARG(0) + 8u + 4u * ARG(1)); RET(0); }
 static void ngs_VoiceDef(GuestCtx *c) { RET(ngs_scratch()); }
 static void ngs_LockParams(GuestCtx *c) {
     uint32_t info = ARG(3);                              /* SceNgsBufferInfo { data, size } */
     if (info) { W32(c, info, ngs_scratch()); W32(c, info + 4, NGS_SIZE); }
     RET(0);
 }
+/* ---- status suara NGS (tetap tanpa bunyi) ----
+ * Dulu VoiceGetInfo selalu melapor 1 (= ACTIVE, "masih diputar") selamanya. Sekarang: Play -> ACTIVE,
+ * setelah durasi tiruan -> AVAILABLE (0), lalu finished-callback dipanggil dari SystemUpdate.
+ * GR_NGS_FIX=0 mengembalikan perilaku lama; GR_NGS_VOICE_MS mengubah durasi (default 2500). */
+#define NGS_MAXV 512
+typedef struct { uint32_t voice, rack, cb, user; uint64_t end_ms, left_ms; uint8_t active, paused, keyoff, pending, last; } NgsVoice;
+static NgsVoice g_ngsv[NGS_MAXV];
+static pthread_mutex_t g_ngs_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned g_ngs_upd, g_ngs_play, g_ngs_info, g_ngs_done, g_ngs_cbset, g_ngs_modcb;
+static int ngs_fix(void) { const char *e = getenv("GR_NGS_FIX"); return !(e && *e == '0'); }
+static uint64_t ngs_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000u + t.tv_nsec / 1000000; }
+static NgsVoice *ngs_v(uint32_t voice) {               /* caller holds g_ngs_lock */
+    for (int i = 0; i < NGS_MAXV; i++) {
+        if (g_ngsv[i].voice == voice) return &g_ngsv[i];
+        if (!g_ngsv[i].voice) { g_ngsv[i].voice = voice; return &g_ngsv[i]; }
+    }
+    static int warned; if (!warned++) RT_LOGW("ngs: tabel suara penuh");
+    return NULL;
+}
+static void ngs_age(NgsVoice *v, uint64_t now) {
+    if (v->active && !v->paused && now >= v->end_ms) { v->active = 0; v->keyoff = 0; v->pending = 1; }
+}
+static void ngs_VoiceHandle(GuestCtx *c) {
+    uint32_t h = ARG(0) + 8u + 4u * ARG(1);
+    pthread_mutex_lock(&g_ngs_lock); NgsVoice *v = h ? ngs_v(h) : NULL; if (v) v->rack = ARG(0); pthread_mutex_unlock(&g_ngs_lock);
+    if (ARG(2)) W32(c, ARG(2), h);
+    RET(0);
+}
+static void ngs_Play(GuestCtx *c) {
+    const char *e = getenv("GR_NGS_VOICE_MS"); uint64_t ms = e ? (uint64_t)atoi(e) : 2500u;
+    pthread_mutex_lock(&g_ngs_lock);
+    NgsVoice *v = ngs_v(ARG(0));
+    if (v) { v->active = 1; v->paused = v->keyoff = v->pending = 0; v->end_ms = ngs_ms() + ms; }
+    if (g_ngs_play++ < 100) RT_LOGI("ngs: play voice=%08x cb=%08x lr=%08x", ARG(0), v ? v->cb : 0u, c->r[14]);
+    pthread_mutex_unlock(&g_ngs_lock);
+    RET(0);
+}
+static void ngs_KeyOff(GuestCtx *c) {
+    pthread_mutex_lock(&g_ngs_lock);
+    NgsVoice *v = ngs_v(ARG(0));
+    if (v && v->active) { v->keyoff = 1; v->paused = 0; v->end_ms = ngs_ms() + 50; }
+    pthread_mutex_unlock(&g_ngs_lock);
+    RET(0);
+}
+static void ngs_Kill(GuestCtx *c) {
+    pthread_mutex_lock(&g_ngs_lock);
+    NgsVoice *v = ngs_v(ARG(0));
+    if (v) v->active = v->paused = v->keyoff = v->pending = 0;
+    pthread_mutex_unlock(&g_ngs_lock);
+    RET(0);
+}
+static void ngs_Pause(GuestCtx *c) {
+    pthread_mutex_lock(&g_ngs_lock);
+    NgsVoice *v = ngs_v(ARG(0)); uint64_t now = ngs_ms();
+    if (v && v->active && !v->paused) { v->paused = 1; v->left_ms = v->end_ms > now ? v->end_ms - now : 0; }
+    pthread_mutex_unlock(&g_ngs_lock);
+    RET(0);
+}
+static void ngs_Resume(GuestCtx *c) {
+    pthread_mutex_lock(&g_ngs_lock);
+    NgsVoice *v = ngs_v(ARG(0));
+    if (v && v->paused) { v->paused = 0; v->end_ms = ngs_ms() + v->left_ms; }
+    pthread_mutex_unlock(&g_ngs_lock);
+    RET(0);
+}
+static void ngs_VoiceInit(GuestCtx *c) {
+    pthread_mutex_lock(&g_ngs_lock);
+    NgsVoice *v = ngs_v(ARG(0));
+    if (v) { v->active = v->paused = v->keyoff = v->pending = 0; if (ARG(2) & 4u) v->cb = v->user = 0; }
+    pthread_mutex_unlock(&g_ngs_lock);
+    RET(0);
+}
+static void ngs_SetFinished(GuestCtx *c) {
+    pthread_mutex_lock(&g_ngs_lock);
+    NgsVoice *v = ngs_v(ARG(0));
+    if (v) { v->cb = ARG(1); v->user = ARG(2); }
+    if (g_ngs_cbset++ < 40) RT_LOGI("ngs: set finished-cb voice=%08x cb=%08x", ARG(0), ARG(1));
+    pthread_mutex_unlock(&g_ngs_lock);
+    RET(0);
+}
+static void ngs_SetModuleCb(GuestCtx *c) {   /* hanya dicatat: callback streaming belum ditiru */
+    if (g_ngs_modcb++ < 40) RT_LOGI("ngs: set module-cb voice=%08x module=%u cb=%08x", ARG(0), ARG(1), ARG(2));
+    RET(0);
+}
 static void ngs_VoiceInfo(GuestCtx *c) {
-    if (ARG(1)) { memset(G2H(ARG(1)), 0, 24); W32(c, ARG(1), 1); }   /* state: available */
+    uint32_t state = 1;                               /* perilaku lama */
+    if (ngs_fix()) {
+        pthread_mutex_lock(&g_ngs_lock);
+        NgsVoice *v = ngs_v(ARG(0)); state = 0;
+        if (v) {
+            ngs_age(v, ngs_ms());
+            state = v->active ? (1u | (v->paused ? 0x20u : 0u) | (v->keyoff ? 0x40u : 0u)) : 0u;
+            static int n;
+            if (state != v->last && n < 150) { n++; RT_LOGI("ngs: info voice=%08x state %u -> %u", ARG(0), v->last, state); }
+            v->last = (uint8_t)state;
+        }
+        pthread_mutex_unlock(&g_ngs_lock);
+    }
+    g_ngs_info++;
+    if (ARG(1)) { memset(G2H(ARG(1)), 0, 24); W32(c, ARG(1), state); }
+    RET(0);
+}
+static void ngs_Update(GuestCtx *c) {
+    static uint32_t info; static uint64_t last_log; static int busy;
+    uint64_t now = ngs_ms();
+    pthread_mutex_lock(&g_ngs_lock);
+    g_ngs_upd++;
+    if (now - last_log >= 10000) {
+        last_log = now;
+        RT_LOGI("ngs: ringkasan update=%u play=%u info=%u selesai=%u finished-cb=%u module-cb=%u",
+                g_ngs_upd, g_ngs_play, g_ngs_info, g_ngs_done, g_ngs_cbset, g_ngs_modcb);
+    }
+    if (!ngs_fix() || busy) { pthread_mutex_unlock(&g_ngs_lock); RET(0); return; }
+    busy = 1;
+    if (!info) info = rt_galloc(0x1C, 16);
+    for (int i = 0; i < NGS_MAXV && g_ngsv[i].voice; i++) {
+        NgsVoice *v = &g_ngsv[i];
+        ngs_age(v, now);
+        if (!v->pending) continue;
+        v->pending = 0;
+        uint32_t cb = v->cb, user = v->user, voice = v->voice, rack = v->rack;
+        if (g_ngs_done++ < 100) RT_LOGI("ngs: selesai voice=%08x cb=%08x", voice, cb);
+        if (!cb) continue;
+        memset(G2H(info), 0, 0x1C);                  /* SceNgsCallbackInfo */
+        W32(c, info, voice); W32(c, info + 4, rack); W32(c, info + 24, user);
+        pthread_mutex_unlock(&g_ngs_lock);           /* callback boleh memanggil NGS lagi */
+        rt_call_guest(c, cb, 1, info);
+        pthread_mutex_lock(&g_ngs_lock);
+    }
+    busy = 0;
+    pthread_mutex_unlock(&g_ngs_lock);
     RET(0);
 }
 static void ngs_StateData(GuestCtx *c) { if (ARG(2)) memset(G2H(ARG(2)), 0, ARG(3)); RET(0); }
@@ -778,7 +906,7 @@ const RtExport rt_exports_core_stubs[] = {
     E(sceNgsSystemSetFlags, ret0),
     E(sceNgsSystemSetParamErrorCallback, ret0),
     E(sceNgsSystemUnlock, ret0),
-    E(sceNgsSystemUpdate, ret0),
+    E(sceNgsSystemUpdate, ngs_Update),
     E(sceNgsVoiceBypassModule, ret0),
     E(sceNgsVoiceDefGetAtrac9Voice, ngs_VoiceDef),
     E(sceNgsVoiceDefGetCompressorBuss, ngs_VoiceDef),
@@ -804,18 +932,18 @@ const RtExport rt_exports_core_stubs[] = {
     E(sceNgsVoiceGetOutputPatch, ngs_OutputPatch),
     E(sceNgsVoiceGetParamsOutOfRange, ret0),
     E(sceNgsVoiceGetStateData, ngs_StateData),
-    E(sceNgsVoiceInit, ret0),
-    E(sceNgsVoiceKeyOff, ret0),
-    E(sceNgsVoiceKill, ret0),
+    E(sceNgsVoiceInit, ngs_VoiceInit),
+    E(sceNgsVoiceKeyOff, ngs_KeyOff),
+    E(sceNgsVoiceKill, ngs_Kill),
     E(sceNgsVoiceLockParams, ngs_LockParams),
     E(sceNgsVoicePatchSetVolume, ret0),
     E(sceNgsVoicePatchSetVolumes, ret0),
     E(sceNgsVoicePatchSetVolumesMatrix, ret0),
-    E(sceNgsVoicePause, ret0),
-    E(sceNgsVoicePlay, ret0),
-    E(sceNgsVoiceResume, ret0),
-    E(sceNgsVoiceSetFinishedCallback, ret0),
-    E(sceNgsVoiceSetModuleCallback, ret0),
+    E(sceNgsVoicePause, ngs_Pause),
+    E(sceNgsVoicePlay, ngs_Play),
+    E(sceNgsVoiceResume, ngs_Resume),
+    E(sceNgsVoiceSetFinishedCallback, ngs_SetFinished),
+    E(sceNgsVoiceSetModuleCallback, ngs_SetModuleCb),
     E(sceNgsVoiceSetParamsBlock, ret0),
     E(sceNgsVoiceSetPreset, ret0),
     E(sceNgsVoiceUnlockParams, ret0),
