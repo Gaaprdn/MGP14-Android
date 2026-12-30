@@ -53,6 +53,11 @@ void libc_init(void) {
     if ((a = loader_var_addr(NID__Ctype))) rt_w32_g(a, g_ctype_tab + 2);
     if ((a = loader_var_addr(NID__Tolotab))) rt_w32_g(a, g_tolo_tab + 2);
     if ((a = loader_var_addr(NID__Touptab))) rt_w32_g(a, g_toup_tab + 2);
+    /* _FInf / _FNan adalah konstanta float yang dibaca langsung; tanpa diisi nilainya sisa alamat (praktis -0) */
+    if ((a = loader_var_addr(NID__FInf))) rt_w32_g(a, 0x7f800000u);
+    if ((a = loader_var_addr(NID__FNan))) rt_w32_g(a, 0x7fc00000u);
+    RT_LOGI("libc: _FInf=%08x _FNan=%08x", loader_var_addr(NID__FInf) ? rt_r32_g(loader_var_addr(NID__FInf)) : 0u,
+            loader_var_addr(NID__FNan) ? rt_r32_g(loader_var_addr(NID__FNan)) : 0u);
     g_file_stdin = loader_var_addr(NID__Stdin);
     g_file_stdout = loader_var_addr(NID__Stdout);
     g_file_stderr = loader_var_addr(NID__Stderr);
