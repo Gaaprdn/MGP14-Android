@@ -1447,6 +1447,24 @@ static int vk_draw_impl(Ctx &c, uint32_t prim, uint32_t idxfmt, uint32_t index_d
     if (!vprog->module || (fp_on && !fprog->module)) { TRACE("draw: SKIP missing module vs=%016llx fs=%016llx", (unsigned long long)vprog->hash, (unsigned long long)fprog->hash); if (g_skip_missing) return GXM_OK; }
     if (!vprog->module || (fp_on && !fprog->module)) return GXM_OK;
     if (!index_data) return GXM_ERR_INVALID_POINTER;
+    /* DIAGNOSTIC (white screen): log each new target+shader pair of small (full-screen/UI) draws once. Remove once fixed. */
+    if (count <= 6 && fp_on) {
+        static std::unordered_set<uint64_t> seen;
+        const uint64_t k = vprog->hash ^ (fprog->hash * 0x9E3779B97F4A7C15ull) ^ S.col->key;
+        if (seen.size() < 600 && seen.insert(k).second) {
+            GXM_LOGI("pp: tgt=%08x %ux%u vs=%016llx fs=%016llx n=%u", S.col->key, S.col->w, S.col->h, (unsigned long long)vprog->hash, (unsigned long long)fprog->hash, count);
+            for (int i = 0; i < 16; i++) {
+                if (!((fprog->tex_used >> i) & 1) || !c.ftex_set[i]) continue;
+                TexInfo t{}; tex_parse(c.ftex[i], t);
+                GXM_LOGI("pp:   tex%d %ux%u data=%08x base=%02x gamma=%u", i, t.width, t.height, t.data, t.base, t.gamma);
+            }
+            for (int i = 0; i < GXM_MAX_UB; i++) {
+                if (!c.ub[1][i]) continue;
+                float f[12]; memcpy(f, H(c.ub[1][i]), sizeof f);
+                GXM_LOGI("pp:   fub%d %g %g %g %g | %g %g %g %g | %g %g %g %g", i, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
+            }
+        }
+    }
     const bool fetch = fp_on && fprog->fb_fetch;
     if (fetch && !S.fbf) {   /* switch this target to the framebuffer-fetch render pass variant (one split, then remembered) */
         S.col->fbf_hint = true; g_prof.split_fbf++; split_scene();
