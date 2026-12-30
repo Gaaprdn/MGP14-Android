@@ -1,6 +1,6 @@
-name: Ekstrak ZIP (privat)
-# Semua .zip (nama apa pun, folder mana pun) diekstrak, lalu zip-nya dihapus.
-# KHUSUS REPO PRIVAT: eboot.elf, .gxp, dan data game lain TIDAK dibuang.
+name: Ekstrak ZIP
+# REPO PUBLIK: semua .zip diekstrak ke port/, lalu zip-nya dihapus.
+# eboot, data game, shader, dan file kunci DIBUANG (tidak ikut di-commit).
 on:
   push:
     paths: ['**.zip', '**.ZIP', '.github/workflows/ekstrak.yml']
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ekstrak:
-    if: github.actor == github.repository_owner && github.event.repository.private
+    if: github.actor == github.repository_owner
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -42,17 +42,12 @@ jobs:
             [ -d "$akar/motogp14-lengkap" ] && akar="$akar/motogp14-lengkap"
             while [ -d "$akar/port" ]; do akar="$akar/port"; done   # port/port/... juga dibuang
 
-            # dump shader (.gxp) -> port/shadertool/dump/
-            mkdir -p port/shadertool/dump
-            find "$akar" -type f -iname '*.gxp' -exec mv -f -t port/shadertool/dump {} +
-            # shader jadi (.spv + .json pasangannya) -> port/shaders/
-            while IFS= read -r -d '' f; do
-              mkdir -p port/shaders
-              j="${f%.spv}"; j="${j%.dsb}.json"
-              mv -f "$f" port/shaders/
-              if [ -f "$j" ]; then mv -f "$j" port/shaders/; fi
-            done < <(find "$akar" -type f -name '*.spv' -print0)
-            if [ -f "$akar/manifest.json" ] && [ -d port/shaders ]; then mv -f "$akar/manifest.json" port/shaders/; fi
+            # repo publik: buang data game dan file kunci
+            find "$akar" -depth -type d \( -name vita -o -name ux0 -o -name 'PCS[A-Z]*' \) -exec rm -rf {} +
+            find "$akar" -type f \( -iname '*.elf' -o -iname '*.self' -o -iname '*.suprx' -o -iname '*.gxp' \
+              -o -iname '*.psarc' -o -iname '*.pkg' -o -iname '*.bin' -o -iname 'eboot*' -o -iname '*.spv' \
+              -o -iname '*.rif' -o -iname '*.grkeys' -o -iname '*.keystore' -o -iname '*.jks' \
+              -o -name keys_private.h -o -iname '*.zip' \) -print -delete
             find "$akar" -mindepth 1 -type d -empty -delete
 
             # GitHub menolak file di atas 100 MB
