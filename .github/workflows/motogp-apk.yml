@@ -1,99 +1,104 @@
-name: MotoGP APK (release ke private)
-on: workflow_dispatch
+name: Ekstrak ZIP (privat)
+# Semua .zip (nama apa pun, folder mana pun) diekstrak, lalu zip-nya dihapus.
+# REPO PRIVAT: semua isi disalin (eboot.elf, .gxp, data game ikut).
+# REPO PUBLIK: hanya file kode yang disalin; data game dan .github dilewati.
+on:
+  push:
+    paths: ['**.zip', '**.ZIP', '.github/workflows/ekstrak.yml']
+  workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: ekstrak
+  cancel-in-progress: false
 jobs:
-  apk:
+  ekstrak:
     if: github.actor == github.repository_owner
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - name: Cek salah folder (berhenti sebelum build)
-        run: |
-          if [ -e port/port ]; then echo "::error::Ada folder port/port. Pindahkan isinya ke port/, lalu hapus port/port."; exit 1; fi
-          if [ -n "$(git ls-files '*.zip' '*.ZIP')" ]; then echo "::error::Ada ZIP yang belum diekstrak di repo ini. Upload file satuan ke foldernya."; exit 1; fi
-      - name: Ambil file privat
-        uses: actions/checkout@v4
-        with:
-          repository: gaaprdn/motogp14-android
-          token: ${{ secrets.PRIVATE_TOKEN }}
-          path: _private
-          persist-credentials: false
-      - name: Buat ZIP gabungan
-        run: |
-          mkdir "$RUNNER_TEMP/motogp14-lengkap"
-          tar --exclude=.git --exclude=./_private -cf - . | tar -C "$RUNNER_TEMP/motogp14-lengkap" -xf -
-          tar -C _private --exclude=.git -cf - . | tar -C "$RUNNER_TEMP/motogp14-lengkap" -xf -
-          (cd "$RUNNER_TEMP" && zip -q -r motogp14-lengkap.zip motogp14-lengkap)
-      - name: Siapkan eboot
-        run: |
-          if [ -d _private/port/runtime ]; then
-            diff -rq _private/port/runtime port/runtime | grep ' differ' | sed 's/^/::warning::Kode privat beda dengan kode yang di-build: /' || true
-          fi
-          mkdir -p port/input port/logs
-          if [ -f _private/port/input/eboot.elf ]; then cp _private/port/input/eboot.elf port/input/
-          else unzip -q -j _private/motogp-port.zip input/eboot.elf -d port/input; fi
-          rm -rf _private
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - run: pip install -q capstone==5.0.9
-      - name: Ambil library pihak ketiga
-        working-directory: port
-        run: |
-          git clone -q --depth 1 -b vulkan-sdk-1.4.328.1 https://github.com/zeux/volk third_party/volk
-          git clone -q --depth 1 -b vulkan-sdk-1.4.328.1 https://github.com/KhronosGroup/Vulkan-Headers third_party/Vulkan-Headers
-          git clone -q --depth 1 -b 2.11.4 https://github.com/FreewareAdvancedAudio/faad2 third_party/faad2
-      # Log repo publik bisa dibaca siapa saja: semua output ditulis ke file, bukan ke konsol
-      - name: Rekompilasi ARM ke C
-        working-directory: port
-        run: |
-          mkdir -p emptymeta
-          python -u recomp/main.py --elf input/eboot.elf --meta-dir emptymeta --out gen --low-memory --per-file 300 > logs/recomp.log 2>&1
-          python -u tools/cek_fungsi.py > logs/cek.log 2>&1 || true
-      - name: Terjemahkan shader ke SPIR-V
-        working-directory: port/shadertool
-        run: |
-          sudo apt-get update -qq > ../logs/apt.log 2>&1
-          sudo apt-get install -y -qq glslang-tools spirv-tools >> ../logs/apt.log 2>&1
-          export GLSLANG="$(command -v glslangValidator)"
-          python scan.py ../input/eboot.elf > ../logs/shader.log 2>&1
-          mkdir -p out
-          python build_all.py >> ../logs/shader.log 2>&1 || python build_all.py --no-opt >> ../logs/shader.log 2>&1
-          zip -q -j ../shaders.zip out/*.spv out/*.json
-      - name: Build dan link libgravityport.so
-        working-directory: port
-        run: |
-          NDK="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
-          cp android/app/src/main/cpp/import/keys_example.h android/app/src/main/cpp/import/keys_private.h
-          cmake -S android/app/src/main/cpp -B nb -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static \
-            -DANDROID_NDK="$NDK" -DCMAKE_BUILD_TYPE=Release \
-            -DGR_GEN_DIR="$PWD/gen" "-DGR_GEN_OPT=-O1;-g0" -DGR_MAX_GEN_JOBS=2 > logs/cmake.log 2>&1
-          ninja -C nb -j 2 -k 0 gravityport > logs/build.log 2>&1
-      - name: Susun APK
-        working-directory: port
-        run: |
-          NDK="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
-          OUT=testapp/app/src/main/jniLibs/arm64-v8a
-          mkdir -p $OUT
-          cp "$(find nb -name libgravityport.so | head -1)" $OUT/
-          "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-debug $OUT/libgravityport.so
-          chmod +x android/gradlew
-          android/gradlew -p testapp assembleDebug > logs/gradle.log 2>&1
-      - name: Release ke repo privat
-        if: always()
+        with: { fetch-depth: 0 }
+      - name: Ekstrak dan commit
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+          PRIVAT: ${{ github.event.repository.private }}
         run: |
-          zip -q -j log.zip port/logs/* || echo kosong > log.zip
-          shopt -s nullglob
-          extra="$RUNNER_TEMP/motogp14-lengkap.zip"
-          [ -f port/shaders.zip ] && extra="$extra port/shaders.zip"
-          gh release create "motogp14-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
-            -R gaaprdn/motogp14-android --title "MotoGP14 build $GITHUB_RUN_NUMBER (${{ job.status }})" --notes "" \
-            port/testapp/app/build/outputs/apk/debug/*.apk log.zip $extra
+          set -euo pipefail
+          shopt -s dotglob nullglob
+          # zip paling lama dulu, supaya yang terbaru menimpa
+          mapfile -t daftar < <(git -c core.quotePath=false ls-files -- '*.zip' '*.ZIP' | while IFS= read -r z; do
+            printf '%s\t%s\n' "$(git log -1 --format=%ct -- "$z")" "$z"
+          done | sort -t$'\t' -k1,1n | cut -f2-)
+          if [ ${#daftar[@]} -eq 0 ]; then echo "Tidak ada file zip."; exit 0; fi
+          gagal=0
+          for z in "${daftar[@]}"; do
+            echo "== $z"
+            tmp=$(mktemp -d)
+            if ! unzip -q -o "$z" -d "$tmp"; then
+              echo "::error::Zip rusak, tidak dihapus: $z"; gagal=1; rm -rf "$tmp"; continue
+            fi
+            find "$tmp" -depth -type d \( -name __MACOSX -o -name __pycache__ -o -name .git -o -name .github \) -exec rm -rf {} +
+            find "$tmp" \( -type l -o -name .DS_Store -o -name Thumbs.db -o -name desktop.ini -o -name '*.pyc' \) -delete
+
+            # buang folder pembungkus (motogp14-lengkap/ atau port/)
+            akar="$tmp"
+            [ -d "$akar/motogp14-lengkap" ] && akar="$akar/motogp14-lengkap"
+            while [ -d "$akar/port" ]; do akar="$akar/port"; done   # port/port/... juga dibuang
+
+            if [ "$PRIVAT" != true ]; then
+              while IFS= read -r -d '' f; do
+                r="${f#"$akar"/}"
+                boleh=0
+                case "$r" in
+                  *.cpp|*.c|*.h|*.hpp|*.py|*.java|*.kt|*.md|*.xml|*.gradle|*.cmake|*.sh|*.ps1|CMakeLists.txt|*/CMakeLists.txt) boleh=1 ;;
+                esac
+                case "/$r" in
+                  */gen/*|*/input/*|*/dump/*|*/dumps/*|*/corpus/*|*/shaders/*|*/out/*) boleh=0 ;;
+                esac
+                [ "$(stat -c %s "$f")" -gt 2000000 ] && boleh=0
+                if [ $boleh = 0 ]; then echo "::warning::Tidak disalin ke repo publik: $r"; rm -f "$f"; fi
+              done < <(find "$akar" -type f -print0)
+              find "$akar" -mindepth 1 -type d -empty -delete
+              isi=("$akar"/*)
+              if [ ${#isi[@]} -gt 0 ]; then cp -a "$akar"/. port/; fi
+              rm -rf "$tmp"; git rm -q -- "$z"
+              continue
+            fi
+
+            # dump shader (.gxp) -> port/shadertool/dump/
+            mkdir -p port/shadertool/dump
+            find "$akar" -type f -iname '*.gxp' -exec mv -f -t port/shadertool/dump {} +
+            # shader jadi (.spv + .json pasangannya) -> port/shaders/
+            while IFS= read -r -d '' f; do
+              mkdir -p port/shaders
+              j="${f%.spv}"; j="${j%.dsb}.json"
+              mv -f "$f" port/shaders/
+              if [ -f "$j" ]; then mv -f "$j" port/shaders/; fi
+            done < <(find "$akar" -type f -name '*.spv' -print0)
+            if [ -f "$akar/manifest.json" ] && [ -d port/shaders ]; then mv -f "$akar/manifest.json" port/shaders/; fi
+            find "$akar" -mindepth 1 -type d -empty -delete
+
+            # GitHub menolak file di atas 100 MB
+            while IFS= read -r -d '' f; do
+              echo "::warning::Dilewati (lebih dari 100 MB): ${f#"$akar"/}"; rm -f "$f"; gagal=1
+            done < <(find "$akar" -type f -size +100M -print0)
+
+            isi=("$akar"/*)
+            if [ ${#isi[@]} -gt 0 ]; then cp -a "$akar"/. port/; fi
+            rm -rf "$tmp"
+            # zip yang ada file terlalu besar tetap disimpan
+            if unzip -Zl "$z" | awk '$4+0 > 104857600 {f=1} END {exit !f}'; then
+              echo "Zip disimpan: $z"
+            else
+              git rm -q -- "$z"
+            fi
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -d port ]; then git add -A -f port; fi
+          if ! git diff --cached --quiet; then
+            git commit -q -m "Ekstrak ZIP otomatis"
+            git pull --rebase
+            git push
+          fi
+          exit $gagal
