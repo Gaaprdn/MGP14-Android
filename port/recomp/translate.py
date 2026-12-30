@@ -636,6 +636,26 @@ class FnEmitter:
         return out
 
 
+# Diagnostik MotoGP 14: fungsi CML_ZTextDictionary (GetString x9, Load x1) dicatat ke runtime.log.
+TEXT_PROBES = {0x81247c48, 0x81247d0c, 0x81247fd0, 0x81248aa6, 0x81248b62, 0x81248ea4,
+               0x812492da, 0x8124a102, 0x8124bb7c}
+
+
+def wrap_text_probe(addr, lines):
+    """Ganti nama badan fungsi, lalu bungkus: catat argumen dan nilai balik."""
+    name = 'f_%08x' % addr
+    head = 'void %s(GuestCtx *c) {' % name
+    assert lines[0] == head
+    print('text probe: %s' % name)
+    return ['static void %s_body(GuestCtx *c) {' % name] + lines[1:] + [
+        head,
+        '    extern void rt_text_probe(GuestCtx *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);',
+        '    uint32_t a0 = c->r[0], a1 = c->r[1], a2 = c->r[2], a3 = c->r[3];',
+        '    %s_body(c);' % name,
+        '    rt_text_probe(c, 0x%08xu, a0, a1, a2, a3);' % addr,
+        '}']
+
+
 class Translator:
     def __init__(self, im, funcs, imports, builder, test_mode=False):
         self.im = im
@@ -658,4 +678,6 @@ class Translator:
         self.unsupported.update(em.unsupported)
         self.ntrans += em.ntrans
         self.nunsup += em.nunsup
+        if addr in TEXT_PROBES:
+            lines = wrap_text_probe(addr, lines)
         return lines, f, em

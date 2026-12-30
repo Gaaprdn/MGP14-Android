@@ -54,6 +54,27 @@ void rt_log(int level, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); vlog(level, fmt, ap); va_end(ap);
 }
 
+/* ---- diagnostik kamus teks (dipanggil kode hasil recomp) ---- */
+static void probe_hex(char *out, GuestCtx *c, uint32_t a) {
+    /* hanya alamat image, heap, dan stack utama; lainnya tidak dibaca */
+    int ok = (a >= 0x81000000u && a < 0x827ee000u) || (a >= 0x83000000u && a < 0x8b1fffc0u);
+    out[0] = '-'; out[1] = 0;
+    if (ok) for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", c->mem[a + i]);
+}
+void rt_text_probe(GuestCtx *c, uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+    static uint32_t seen[16], count[16];
+    int i = 0;
+    while (i < 15 && seen[i] && seen[i] != fn) i++;
+    seen[i] = fn;
+    if (count[i] >= 40) return;   /* 40 panggilan pertama per fungsi */
+    count[i]++;
+    uint32_t ret = c->r[0];
+    char h1[65], h2[65], h3[65];
+    probe_hex(h1, c, a1); probe_hex(h2, c, a2); probe_hex(h3, c, ret);
+    RT_LOGI("TXT fn=%08x a0=%08x a1=%08x a2=%08x a3=%08x ret=%08x", fn, a0, a1, a2, a3, ret);
+    RT_LOGI("TXT  a1[%s] a2[%s] ret[%s]", h1, h2, h3);
+}
+
 /* ---- guest state dump ---- */
 static const char *host_to_guest_fn(void *host_pc, uint32_t *gaddr);
 
