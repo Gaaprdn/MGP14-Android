@@ -1435,6 +1435,67 @@ static void expand_triangle_fan(uint8_t *out, const uint8_t *in, uint32_t count)
     }
 }
 
+/* DBG + perbaikan sementara layar putih */
+static void dbg_quad_and_scene(Ctx &c, VertexProgram *vp, FragmentProgram *fp, uint32_t idxfmt, uint32_t index_data, uint32_t count, uint32_t tgt) {
+    if (rt_time_us() / 1000000.0 < 30.0 || !c.fp_enable) return;
+    const uint64_t fsh = fp->prog->hash;
+    if (fsh == 0x29e61678fa6ad3a5ull) {   /* posisi + UV kotak layar penuh */
+        static std::unordered_map<uint32_t, int> seen;
+        if (!vp->binds.empty() && seen[tgt]++ < 2) {
+            const uint32_t stride = vp->stream_stride[0], base = c.streams[0];
+            GXM_LOGI("DBG-QUAD tgt=%08x n=%u stride=%u stream=%08x idxfmt=%08x", tgt, count, stride, base, idxfmt);
+            for (uint32_t i = 0; i < count && i < 4 && base && stride >= 4; i++) {
+                uint32_t v = 0;
+                if (idxfmt == GXM_INDEX_U32) memcpy(&v, H(index_data + i * 4), 4); else { uint16_t s = 0; memcpy(&s, H(index_data + i * 2), 2); v = s; }
+                float f[8] = {0}; memcpy(f, H(base + v * stride), std::min<size_t>(stride, sizeof f));
+                GXM_LOGI("DBG-QUAD  v%u: %g %g %g %g %g %g %g %g", v, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
+            }
+        }
+    }
+    if (tgt == 0x7080f400u) {   /* motor hitam: semua shader adegan 3D, sekali per shader */
+        static std::unordered_set<uint64_t> seen;
+        if (seen.size() < 80 && seen.insert(fsh).second) {
+            GXM_LOGI("DBG-SCENE vs=%016llx fs=%016llx n=%u blend=%d texmask=%x", (unsigned long long)vp->prog->hash, (unsigned long long)fsh, count, (int)fp->blend.valid, (unsigned)fp->prog->tex_used);
+            for (int i = 0; i < 16; i++) {
+                if (!((fp->prog->tex_used >> i) & 1)) continue;
+                if (!c.ftex_set[i]) { GXM_LOGI("DBG-SCENE  tex%d NOT SET", i); continue; }
+                TexInfo t{}; tex_parse(c.ftex[i], t); uint32_t d[4] = {0}; if (t.data) memcpy(d, H(t.data), sizeof d);
+                GXM_LOGI("DBG-SCENE  tex%d %ux%u cube=%d base=%02x swz=%u mips=%u data=%08x isi=%08x %08x %08x %08x", i, t.width, t.height, (int)t.cube, t.base, t.swz, t.mips, t.data, d[0], d[1], d[2], d[3]);
+            }
+            if (c.ub[1][14]) {
+                float f[16]; memcpy(f, H(c.ub[1][14]), sizeof f);
+                for (int i = 0; i < 16; i += 4) GXM_LOGI("DBG-SCENE  fub%d: %g %g %g %g", i, f[i], f[i + 1], f[i + 2], f[i + 3]);
+            }
+        }
+    }
+}
+
+/* Perbaikan SEMENTARA: kotak putih layar penuh bertekstur kosong diarahkan ke hasil render sebelumnya.
+ * Alamat 7080f400 (3D) dan 711a8400 (UI) berasal dari log perangkat; kalau tidak cocok, tidak terjadi apa-apa. */
+struct ComposeFix {
+    Ctx *c = nullptr; uint32_t saved[4] = {0}; FragmentProgram copy; FragmentProgram *orig = nullptr;
+    FragmentProgram *apply(Ctx &ctx, FragmentProgram *fp, uint32_t count, uint32_t tgt) {
+        if (!ctx.fp_enable || count != 4 || fp->prog->hash != 0x29e61678fa6ad3a5ull || !ctx.ftex_set[0] || !ctx.ub[1][14]) return fp;
+        TexInfo t{}; tex_parse(ctx.ftex[0], t); if (t.data) return fp;
+        float col[4]; memcpy(col, H(ctx.ub[1][14]), sizeof col);
+        if (col[0] != 1.0f || col[1] != 1.0f || col[2] != 1.0f || col[3] != 1.0f) return fp;
+        const uint32_t src = (tgt == 0x70000000u || tgt == 0x70400000u) ? 0x711a8400u : tgt == 0x711a8400u ? 0x7080f400u : 0u;
+        if (!src) return fp;
+        uint32_t x0 = 0, y0 = 0; RImg *r = find_rt(src, &x0, &y0);
+        if (!r || !r->valid || r->key != src || !r->vw || !r->vh) return fp;
+        c = &ctx; orig = fp; memcpy(saved, ctx.ftex[0], 16);
+        uint32_t *cw = ctx.ftex[0];   /* tekstur linear U8U8U8U8, filter linear, clamp */
+        cw[0] = (2u << 3) | (2u << 6) | (1u << 10) | (1u << 12) | (31u << 21);
+        cw[1] = ((r->vh - 1) & 0xFFFu) | (((r->vw - 1) & 0xFFFu) << 12) | (0x0Cu << 24) | ((GXM_TT_LINEAR >> 29) << 29);
+        cw[2] = src; cw[3] = 1u << 31; ctx.tex_gen++;
+        copy = *fp; copy.blend.valid = false;   /* alpha render target bisa 0, jadi tanpa blending */
+        ctx.fp = &copy;
+        static int n = 0; if (n < 12) { n++; GXM_LOGI("DBG-TEX ganti tgt=%08x src=%08x %ux%u", tgt, src, r->vw, r->vh); }
+        return &copy;
+    }
+    ~ComposeFix() { if (c) { memcpy(c->ftex[0], saved, 16); c->fp = orig; c->tex_gen++; } }
+};
+
 static int vk_draw_impl(Ctx &c, uint32_t prim, uint32_t idxfmt, uint32_t index_data, uint32_t count) {
     uint64_t ta0 = g_ubstat ? rt_time_us() : 0;
     if (!S.active) { TRACE("draw: not in scene"); return GXM_ERR_NOT_WITHIN_SCENE; }
@@ -1466,6 +1527,14 @@ static int vk_draw_impl(Ctx &c, uint32_t prim, uint32_t idxfmt, uint32_t index_d
             }
         }
     }
+    /* DBG-TEX: kotak putih layar penuh memakai tekstur kosong */
+    if (fp_on && fprog->hash == 0x29e61678fa6ad3a5ull) {
+        static int n = 0; TexInfo t{}; if (c.ftex_set[0]) tex_parse(c.ftex[0], t);
+        if (n < 40 && rt_time_us() / 1000000.0 >= 30.0 && !t.data) { n++;
+            GXM_LOGI("DBG-TEX draw tgt=%08x set=%d cw=%08x %08x %08x %08x pre=%08x", S.col->key, (int)c.ftex_set[0], c.ftex[0][0], c.ftex[0][1], c.ftex[0][2], c.ftex[0][3], c.pre[1]); }
+    }
+    ComposeFix compose;
+    if (index_data) { dbg_quad_and_scene(c, vp, fp, idxfmt, index_data, count, S.col->key); fp = compose.apply(c, fp, count, S.col->key); fprog = fp->prog; }
     { static const uint64_t skip_vs = getenv("GXM_SKIP_VS") ? strtoull(getenv("GXM_SKIP_VS"), nullptr, 16) : 0; if (skip_vs && vprog->hash == skip_vs) return GXM_OK; }   /* debug: drop every draw of this vertex program */
     if (!vprog->module || (fp_on && !fprog->module)) { TRACE("draw: SKIP missing module vs=%016llx fs=%016llx", (unsigned long long)vprog->hash, (unsigned long long)fprog->hash); if (g_skip_missing) return GXM_OK; }
     if (!vprog->module || (fp_on && !fprog->module)) return GXM_OK;

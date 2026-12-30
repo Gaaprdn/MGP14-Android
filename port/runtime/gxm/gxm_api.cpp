@@ -109,6 +109,7 @@ static void x_sceGxmColorSurfaceInit(GuestCtx *c) {
     memset(H(s), 0, 48);
     W32(c, s, ARG(8)); W32(c, s + 4, ARG(5)); W32(c, s + 8, ARG(6)); W32(c, s + 12, ARG(7)); W32(c, s + 16, ARG(1)); W32(c, s + 20, ARG(2)); W32(c, s + 24, 0);
     W32(c, s + 28, ARG(3) | (ARG(4) << 8)); W32(c, s + 44, 0x47585343u);
+    { static int n = 0; if (n < 60) { n++; GXM_LOGI("DBG-RT surf=%08x data=%08x %ux%u stride=%u fmt=%08x type=%08x scale=%u lr=%08x", s, ARG(8), ARG(5), ARG(6), ARG(7), ARG(1), ARG(2), ARG(3), c->r[14]); } }
     RET(0);
 }
 static void x_sceGxmColorSurfaceSetGammaMode(GuestCtx *c) { uint32_t s = ARG(0); if (!s) { RET(GXM_ERR_INVALID_POINTER); return; } W32(c, s + 24, ARG(1)); GXM_LOGD("ColorSurfaceSetGammaMode(0x%08x, 0x%x)", R32(c, s), ARG(1)); RET(0); }
@@ -197,6 +198,8 @@ static int set_tex(GuestCtx *c, bool vertex) {
     Ctx *cx = CTXARG(0); if (!cx || ARG(1) >= GXM_MAX_TEX) return GXM_ERR_INVALID_VALUE;
     uint32_t t = ARG(2); cx->tex_gen++;
     if (!t) { (vertex ? cx->vtex_set : cx->ftex_set)[ARG(1)] = false; return 0; }
+    if (!vertex) { const uint32_t *w = (const uint32_t *)H(t); static int n = 0;   /* DBG-TEX */
+        if (!(w[2] & ~3u) && n < 30) { n++; GXM_LOGI("DBG-TEX set-kosong unit=%u tex=%08x cw=%08x %08x %08x %08x lr=%08x", ARG(1), t, w[0], w[1], w[2], w[3], c->r[14]); } }
     memcpy((vertex ? cx->vtex : cx->ftex)[ARG(1)], H(t), 16); (vertex ? cx->vtex_set : cx->ftex_set)[ARG(1)] = true; return 0;
 }
 static void x_sceGxmSetFragmentTexture(GuestCtx *c) { RET(set_tex(c, false)); }
@@ -506,7 +509,17 @@ static void x_sceGxmShaderPatcherCreateFragmentProgram(GuestCtx *c) {
 /* textures                                                                                          */
 /* ================================================================================================ */
 static uint32_t *TW(GuestCtx *c, uint32_t t) { return (uint32_t *)H(t); (void)c; }
-static int tex_init_common(GuestCtx *c, uint32_t type, uint32_t strided_bytes) {
+static int tex_init_impl(GuestCtx *c, uint32_t type, uint32_t strided_bytes);
+static int tex_init_common(GuestCtx *c, uint32_t type, uint32_t strided_bytes) {   /* DBG-TEX */
+    const uint32_t t = ARG(0), data = ARG(1), fmt = ARG(2), w = ARG(3), h = ARG(4), mip = ARG(5), lr = c->r[14];
+    const int r = tex_init_impl(c, type, strided_bytes);
+    static int nf = 0, nr = 0;
+    const bool target = !data || (data >= 0x70000000u && data < 0x72000000u && w >= 640);
+    if ((r && nf < 30) || (target && nr < 60)) { if (r) nf++; else nr++;
+        GXM_LOGI("DBG-TEX init r=%08x tex=%08x data=%08x fmt=%08x %ux%u mip=%u type=%08x stride=%u lr=%08x", (unsigned)r, t, data, fmt, w, h, mip, type, strided_bytes, lr); }
+    return r;
+}
+static int tex_init_impl(GuestCtx *c, uint32_t type, uint32_t strided_bytes) {
     uint32_t t = ARG(0), data = ARG(1), fmt = ARG(2), w = ARG(3), h = ARG(4), mip = ARG(5);
     if (!t) return GXM_ERR_INVALID_POINTER;
     uint32_t *cw = TW(c, t);
@@ -548,7 +561,7 @@ static void x_sceGxmTextureSetFormat(GuestCtx *c) {
     uint32_t *cw = TW(c, t);
     setb(cw[0], 31, 1, fmt >> 31); setb(cw[1], 24, 5, (fmt >> 24) & 0x1F); setb(cw[3], 28, 3, (fmt >> 12) & 7); RET(0);
 }
-static void x_sceGxmTextureSetData(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; } uint32_t *cw = TW(c, t); cw[2] = (cw[2] & 3u) | (ARG(1) & ~3u); RET(0); }
+static void x_sceGxmTextureSetData(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; } uint32_t *cw = TW(c, t); cw[2] = (cw[2] & 3u) | (ARG(1) & ~3u); { static int n = 0; if (((ARG(1) >= 0x70000000u && ARG(1) < 0x72000000u) || !ARG(1)) && n < 40) { n++; GXM_LOGI("DBG-TEX setdata tex=%08x data=%08x lr=%08x", t, ARG(1), c->r[14]); } } RET(0); }
 static void x_sceGxmTextureSetMinFilter(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; } uint32_t *cw = TW(c, t); if (getb(cw[1], 29, 3) == (GXM_TT_LINEAR_STRIDED >> 29)) { RET(GXM_ERR_UNSUPPORTED); return; } setb(cw[0], 10, 2, ARG(1)); RET(0); }
 static void x_sceGxmTextureSetMagFilter(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; } setb(TW(c, t)[0], 12, 2, ARG(1)); RET(0); }
 static void x_sceGxmTextureSetMipFilter(GuestCtx *c) { uint32_t t = ARG(0); if (!t) { RET(GXM_ERR_INVALID_POINTER); return; } uint32_t *cw = TW(c, t); if (getb(cw[1], 29, 3) == (GXM_TT_LINEAR_STRIDED >> 29)) { RET(GXM_ERR_UNSUPPORTED); return; } setb(cw[0], 9, 1, ARG(1) ? 1 : 0); RET(0); }
