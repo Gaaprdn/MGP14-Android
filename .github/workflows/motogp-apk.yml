@@ -10,6 +10,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
+      - name: Cek salah folder (berhenti sebelum build)
+        run: |
+          if [ -e port/port ]; then echo "::error::Ada folder port/port. Pindahkan isinya ke port/, lalu hapus port/port."; exit 1; fi
+          if [ -n "$(git ls-files '*.zip' '*.ZIP')" ]; then echo "::error::Ada ZIP yang belum diekstrak di repo ini. Upload file satuan ke foldernya."; exit 1; fi
       - name: Ambil file privat
         uses: actions/checkout@v4
         with:
@@ -25,6 +29,9 @@ jobs:
           (cd "$RUNNER_TEMP" && zip -q -r motogp14-lengkap.zip motogp14-lengkap)
       - name: Siapkan eboot
         run: |
+          if [ -d _private/port/runtime ]; then
+            diff -rq _private/port/runtime port/runtime | grep ' differ' | sed 's/^/::warning::Kode privat beda dengan kode yang di-build: /' || true
+          fi
           mkdir -p port/input port/logs
           if [ -f _private/port/input/eboot.elf ]; then cp _private/port/input/eboot.elf port/input/
           else unzip -q -j _private/motogp-port.zip input/eboot.elf -d port/input; fi
