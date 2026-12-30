@@ -84,7 +84,12 @@ jobs:
           cp "$(find nb -name libgravityport.so | head -1)" $OUT/
           "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-debug $OUT/libgravityport.so
           chmod +x android/gradlew
-          android/gradlew -p testapp assembleDebug > logs/gradle.log 2>&1
+          # Coba sampai 3 kali kalau unduhan library ditolak (429)
+          for i in 1 2 3; do
+            android/gradlew -p testapp assembleDebug > logs/gradle.log 2>&1 && break
+            [ $i = 3 ] && exit 1
+            sleep 120
+          done
       - name: Release ke repo privat
         if: always()
         env:
