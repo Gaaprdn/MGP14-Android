@@ -192,7 +192,7 @@ static int yn_open(const GuestCtx *c, uint32_t base) {
 static uint32_t yn_cross_filter(GuestCtx *c, uint32_t b) {
     static const uint32_t inst[2] = { 0x81687b78u, 0x81687d68u };
     static int en = -1, armed[2], pending[2];
-    if (en < 0) { const char *e = getenv("GR_CROSS_YES"); en = !(e && *e == '0'); }
+    if (en < 0) { const char *e = getenv("GR_CROSS_YES"); en = e && *e == '1'; }   /* alamat milik Gravity Rush: mati untuk MotoGP */
     if (!en) return b;
     for (int i = 0; i < 2; i++) {
         if (yn_open(c, inst[i])) {
@@ -226,6 +226,8 @@ static void ctrl_buf(GuestCtx *c, int neg) {
     uint32_t addr = ARG(1); int count = (int)ARG(2);
     if (!addr || count < 1) { RET(0x80340001); return; }
     PlatInput in; get_input(&in);
+    { static uint32_t last; static int n;   /* diag: catat tiap perubahan tombol yang dibaca game */
+      if (in.buttons != last && n < 200) { n++; last = in.buttons; rt_log(RT_LOG_INFO, "diag: tombol %08x lr=%08x", (unsigned)in.buttons, (unsigned)c->r[14]); } }
     put_ctrl(c, addr, &in, neg);
     RET(1);   /* one fresh sample */
 }

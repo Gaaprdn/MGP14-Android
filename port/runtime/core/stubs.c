@@ -174,6 +174,7 @@ static bool slot_is_loadable(uint32_t id, uint8_t *param, enum SlotReadMode mode
 }
 static void au_DataSave(GuestCtx *c) {
     /* (SceAppUtilSaveDataFileSlot *slot, SceAppUtilSaveDataDataSaveItem *items, uint num, mountPoint, SceSize *requiredKiB) */
+    RT_LOGI("diag: SaveDataDataSave slot %u num %u lr=%08x", ARG(0), ARG(2), c->r[14]);
     uint32_t slot = ARG(0), items = ARG(1), num = ARG(2);
     for (uint32_t i = 0; i < num; i++) {
         uint32_t it = items + i * 0x40;
@@ -638,9 +639,16 @@ static void tr_Term(GuestCtx *c) { g_dlg_status[2] = 0; RET(0); }
 static void msg_Result(GuestCtx *c) {
     /* SceMsgDialogResult {int mode; int result; int buttonId; ...} */
     if (ARG(0)) { W32(c, ARG(0) + 4, 0); W32(c, ARG(0) + 8, 1); }   /* OK / YES */
+    RT_LOGI("diag: MsgDialogGetResult -> OK lr=%08x", c->r[14]);
     RET(0);
 }
-static void nc_Result(GuestCtx *c) { if (ARG(0)) W32(c, ARG(0), 1); RET(0); }   /* USER_CANCELED */
+static void nc_Result(GuestCtx *c) {
+    const char *e = getenv("GR_NETCHECK_OK");
+    const uint32_t res = e && *e == '1' ? 0u : 1u;   /* default USER_CANCELED; GR_NETCHECK_OK=1 -> OK (percobaan) */
+    RT_LOGI("diag: NetCheckDialogGetResult -> %u lr=%08x", res, c->r[14]);
+    if (ARG(0)) W32(c, ARG(0), res);
+    RET(0);
+}
 static void tr_Result(GuestCtx *c) { if (ARG(0)) W32(c, ARG(0), 0); RET(0); }
 
 /* ---------------- SceNgs: silent stub ----------------

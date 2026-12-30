@@ -67,6 +67,80 @@ static bool spirv_header_ok(const std::vector<uint8_t> &spv) {
     return spv.size() > 20 && (spv.size() & 3) == 0 && memcmp(spv.data(), "\x03\x02\x23\x07", 4) == 0;
 }
 
+/* Perbaikan motor hitam: shader kendaraan menghasilkan NaN di Mali. Setiap hasil operasi float (ExtInst, FAdd, FSub, FMul, FDiv,
+ * VectorTimesScalar, Dot) yang NaN diganti 0. Mengembalikan jumlah operasi yang dibungkus (0 = modul tidak diubah). */
+static int spirv_fix_nan(std::vector<uint8_t> &spv) {
+    std::vector<uint32_t> w(spv.size() / 4);
+    memcpy(w.data(), spv.data(), w.size() * 4);
+    struct Type { uint32_t id, op; std::vector<uint32_t> a; };
+    std::vector<Type> types;
+    for (size_t i = 5; i < w.size();) {
+        const uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (!n || i + n > w.size()) return 0;
+        if (op >= 19 && op <= 39 && n >= 2) types.push_back({ w[i + 1], op, std::vector<uint32_t>(w.begin() + i + 2, w.begin() + i + n) });
+        i += n;
+    }
+    uint32_t bound = w[3];
+    std::vector<uint32_t> extra;
+    auto emit = [](std::vector<uint32_t> &o, uint32_t op, std::initializer_list<uint32_t> a) {
+        o.push_back((uint32_t)((a.size() + 1) << 16) | op);
+        o.insert(o.end(), a);
+    };
+    auto get = [&](uint32_t op, const std::vector<uint32_t> &a) {
+        for (auto &t : types) if (t.op == op && t.a == a) return t.id;
+        const uint32_t id = bound++;
+        types.push_back({ id, op, a });
+        extra.push_back((uint32_t)((a.size() + 2) << 16) | op);
+        extra.push_back(id);
+        extra.insert(extra.end(), a.begin(), a.end());
+        return id;
+    };
+    uint32_t f32 = 0;
+    for (auto &t : types) if (t.op == 22 && !t.a.empty() && t.a[0] == 32) { f32 = t.id; break; }
+    if (!f32) return 0;
+    const uint32_t boolt = get(20, {});
+    const uint32_t zc = bound++;
+    emit(extra, 43, { f32, zc, 0u });
+    uint32_t ft[4], bt[4], zero[4];
+    for (uint32_t n = 1; n <= 4; n++) {
+        ft[n - 1] = n == 1 ? f32 : get(23, { f32, n });
+        bt[n - 1] = n == 1 ? boolt : get(23, { boolt, n });
+        zero[n - 1] = zc;
+        if (n > 1) {
+            zero[n - 1] = bound++;
+            extra.push_back((uint32_t)((3 + n) << 16) | 44);
+            extra.push_back(ft[n - 1]);
+            extra.push_back(zero[n - 1]);
+            for (uint32_t k = 0; k < n; k++) extra.push_back(zc);
+        }
+    }
+    std::vector<uint32_t> out(w.begin(), w.begin() + 5);
+    bool added = false;
+    int count = 0;
+    for (size_t i = 5; i < w.size();) {
+        const uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (op == 54 && !added) { out.insert(out.end(), extra.begin(), extra.end()); added = true; }
+        int k = -1;
+        if ((op == 12 || op == 129 || op == 131 || op == 133 || op == 136 || op == 142 || op == 148) && n >= 3)
+            for (int j = 0; j < 4; j++) if (w[i + 1] == ft[j]) k = j;
+        const size_t at = out.size();
+        out.insert(out.end(), w.begin() + i, w.begin() + i + n);
+        if (k >= 0) {
+            const uint32_t rid = w[i + 2], tmp = bound++, bad = bound++;
+            out[at + 2] = tmp;
+            emit(out, 156, { bt[k], bad, tmp });                  /* OpIsNan */
+            emit(out, 169, { ft[k], rid, bad, zero[k], tmp });    /* OpSelect */
+            count++;
+        }
+        i += n;
+    }
+    if (!count) return 0;
+    out[3] = bound;
+    spv.resize(out.size() * 4);
+    memcpy(spv.data(), out.data(), spv.size());
+    return count;
+}
+
 static std::unordered_map<uint64_t, Program *> s_programs;   /* key: hash ^ guest addr mix */
 static uint32_t s_program_ids = 1;
 
@@ -123,6 +197,12 @@ Program *gxp_register(uint32_t guest_addr) {
     const std::string path = std::string(vk_shader_dir()) + "/" + name;
     std::vector<uint8_t> spv; GXM_LOGD("loading %s.spv", path.c_str());
     if (read_file(path + ".spv", spv) && spirv_header_ok(spv)) {
+        std::vector<uint8_t> meta;
+        if (pr->fragment && read_file(path + ".json", meta)
+                && std::string((const char *)meta.data(), meta.size()).find("g_VehicleLightingMasksTextureSampler") != std::string::npos) {
+            const int fixed = spirv_fix_nan(spv);
+            GXM_LOGI("nan-fix: shader %s, %d operasi", name, fixed);
+        }
         pr->module = vk_create_shader((const uint32_t *)spv.data(), spv.size());
     }
     long dsb_size = 0;
