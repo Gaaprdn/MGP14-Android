@@ -1,8 +1,9 @@
-name: Ekstrak ZIP
-# ATURAN WAJIB: semua file .zip (nama apa pun) diekstrak ke port/, lalu zip-nya dihapus.
+name: Ekstrak ZIP (privat)
+# Semua .zip (nama apa pun, folder mana pun) diekstrak, lalu zip-nya dihapus.
+# KHUSUS REPO PRIVAT: eboot.elf, .gxp, dan data game lain TIDAK dibuang.
 on:
   push:
-    paths: ['**.zip', '.github/workflows/ekstrak.yml']
+    paths: ['**.zip', '**.ZIP', '.github/workflows/ekstrak.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -11,53 +12,70 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ekstrak:
-    if: github.actor == github.repository_owner
+    if: github.actor == github.repository_owner && github.event.repository.private
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - name: Ekstrak, bersihkan, commit
+      - name: Ekstrak dan commit
         shell: bash
         run: |
           set -euo pipefail
-          # urutan: commit paling lama dulu; jika sama, file terbesar (proyek penuh) dulu
-          daftar=$(git ls-files '*.zip' '*.ZIP' | while IFS= read -r z; do
-            printf '%s\t%s\t%s\n' "$(git log -1 --format=%ct -- "$z")" "$(stat -c %s "$z")" "$z"
-          done | sort -t$'\t' -k1,1n -k2,2nr | cut -f3)
-          if [ -z "$daftar" ]; then echo "Tidak ada file zip."; exit 0; fi
-          mkdir -p port
-          while IFS= read -r z; do
+          shopt -s dotglob nullglob
+          # zip paling lama dulu, supaya yang terbaru menimpa
+          mapfile -t daftar < <(git -c core.quotePath=false ls-files -- '*.zip' '*.ZIP' | while IFS= read -r z; do
+            printf '%s\t%s\n' "$(git log -1 --format=%ct -- "$z")" "$z"
+          done | sort -t$'\t' -k1,1n | cut -f2-)
+          if [ ${#daftar[@]} -eq 0 ]; then echo "Tidak ada file zip."; exit 0; fi
+          gagal=0
+          for z in "${daftar[@]}"; do
             echo "== $z"
             tmp=$(mktemp -d)
-            unzip -q -o "$z" -d "$tmp"
-            # hapus otomatis file tidak penting
-            find "$tmp" -depth \( -name '__MACOSX' -o -name '__pycache__' -o -name '.git' \) -type d -exec rm -rf {} +
-            find "$tmp" \( -type l -o -name '.DS_Store' -o -name 'Thumbs.db' -o -name 'desktop.ini' \
-              -o -name '*.log' -o -name '*.tmp' -o -name '*.bak' -o -name '*.orig' -o -name '*.rej' \
-              -o -name '*.swp' -o -name '*~' -o -name '*.pyc' -o -name '*.apk' \) -delete
-            # hapus.txt (opsional): daftar path yang harus dihapus dari port/
-            if [ -f "$tmp/hapus.txt" ]; then
-              while IFS= read -r p || [ -n "$p" ]; do
-                p=${p%$'\r'}
-                case "$p" in ''|'#'*|/*|.|./|*..*) continue ;; esac
-                echo "hapus: $p"
-                rm -rf -- "port/$p"
-              done < "$tmp/hapus.txt"
-              rm "$tmp/hapus.txt"
+            if ! unzip -q -o "$z" -d "$tmp"; then
+              echo "::error::Zip rusak, tidak dihapus: $z"; gagal=1; rm -rf "$tmp"; continue
             fi
-            # repo publik: buang file sensitif sebelum masuk ke port/
-            find "$tmp" -type f \( -iname '*.elf' -o -iname 'eboot*' -o -iname '*.self' -o -iname '*.suprx' \
-              -o -iname '*.bin' -o -iname '*.pkg' -o -iname '*.psarc' -o -iname '*.gxp' -o -iname '*.rif' \
-              -o -iname '*.key' -o -iname 'keys_private.h' -o -iname '*.keystore' -o -iname '*.jks' \
-              -o -iname '*.grkeys' -o -iname 'zrif.txt' \) -delete
-            cp -a "$tmp"/. port/
+            find "$tmp" -depth -type d \( -name __MACOSX -o -name __pycache__ -o -name .git -o -name .github \) -exec rm -rf {} +
+            find "$tmp" \( -type l -o -name .DS_Store -o -name Thumbs.db -o -name desktop.ini -o -name '*.pyc' \) -delete
+
+            # buang folder pembungkus (motogp14-lengkap/ atau port/)
+            akar="$tmp"
+            [ -d "$akar/motogp14-lengkap" ] && akar="$akar/motogp14-lengkap"
+            while [ -d "$akar/port" ]; do akar="$akar/port"; done   # port/port/... juga dibuang
+
+            # dump shader (.gxp) -> port/shadertool/dump/
+            mkdir -p port/shadertool/dump
+            find "$akar" -type f -iname '*.gxp' -exec mv -f -t port/shadertool/dump {} +
+            # shader jadi (.spv + .json pasangannya) -> port/shaders/
+            while IFS= read -r -d '' f; do
+              mkdir -p port/shaders
+              j="${f%.spv}"; j="${j%.dsb}.json"
+              mv -f "$f" port/shaders/
+              if [ -f "$j" ]; then mv -f "$j" port/shaders/; fi
+            done < <(find "$akar" -type f -name '*.spv' -print0)
+            if [ -f "$akar/manifest.json" ] && [ -d port/shaders ]; then mv -f "$akar/manifest.json" port/shaders/; fi
+            find "$akar" -mindepth 1 -type d -empty -delete
+
+            # GitHub menolak file di atas 100 MB
+            while IFS= read -r -d '' f; do
+              echo "::warning::Dilewati (lebih dari 100 MB): ${f#"$akar"/}"; rm -f "$f"; gagal=1
+            done < <(find "$akar" -type f -size +100M -print0)
+
+            isi=("$akar"/*)
+            if [ ${#isi[@]} -gt 0 ]; then cp -a "$akar"/. port/; fi
             rm -rf "$tmp"
-            git rm -q -- "$z"
-          done <<< "$daftar"
+            # zip yang ada file terlalu besar tetap disimpan
+            if unzip -Zl "$z" | awk '$4+0 > 104857600 {f=1} END {exit !f}'; then
+              echo "Zip disimpan: $z"
+            else
+              git rm -q -- "$z"
+            fi
+          done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # -f: .gitignore proyek mengabaikan png yang diperlukan build
-          git add -A -f port
-          git commit -q -m "Ekstrak ZIP otomatis"
-          git pull --rebase
-          git push
+          if [ -d port ]; then git add -A -f port; fi
+          if ! git diff --cached --quiet; then
+            git commit -q -m "Ekstrak ZIP otomatis"
+            git pull --rebase
+            git push
+          fi
+          exit $gagal
