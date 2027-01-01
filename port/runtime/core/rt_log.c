@@ -54,25 +54,65 @@ void rt_log(int level, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); vlog(level, fmt, ap); va_end(ap);
 }
 
-/* ---- diagnostik kamus teks (dipanggil kode hasil recomp) ---- */
-static void probe_hex(char *out, GuestCtx *c, uint32_t a) {
-    /* hanya alamat image, heap, dan stack utama; lainnya tidak dibaca */
-    int ok = (a >= 0x81000000u && a < 0x827ee000u) || (a >= 0x83000000u && a < 0x8b1fffc0u);
-    out[0] = '-'; out[1] = 0;
-    if (ok) for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", c->mem[a + i]);
+/* ---- diagnostik kamus teks v2 (dipanggil kode hasil recomp) ---- */
+static int probe_ok(uint32_t a, uint32_t n) {
+    /* image, heap, dan stack guest; di luar itu tidak dibaca */
+    return (a >= 0x81000000u && a + n <= 0x827ee000u) || (a >= 0x83000000u && a + n <= 0x90000000u);
+}
+static uint32_t probe_u32(GuestCtx *c, uint32_t a) {
+    uint32_t v = 0;
+    if (probe_ok(a, 4)) memcpy(&v, c->mem + a, 4);
+    return v;
+}
+/* salin string guest (char atau wchar 16-bit) menjadi ASCII */
+static void probe_str(char *out, size_t cap, GuestCtx *c, uint32_t a, int wide) {
+    size_t i = 0;
+    for (; i + 1 < cap && probe_ok(a, 2); i++, a += wide ? 2u : 1u) {
+        unsigned ch = c->mem[a];
+        if (wide) ch |= (unsigned)c->mem[a + 1] << 8;
+        if (!ch) break;
+        out[i] = (ch >= 32 && ch < 127) ? (char)ch : '?';
+    }
+    out[i] = 0;
+}
+static void probe_dict(GuestCtx *c, const char *tag, uint32_t d) {
+    RT_LOGI("TXT  %s=%08x isi=%08x jumlah=%u tabel=%08x", tag, d, probe_u32(c, d + 4),
+            probe_u32(c, d + 12) & 0xffffu, probe_u32(c, d + 16));
 }
 void rt_text_probe(GuestCtx *c, uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     static uint32_t seen[16], count[16];
+    uint32_t ret = c->r[0];
+    char s[200];
+    if (fn == 0x81efe5a8u) {   /* pembuka file: hanya yang berakhiran .zts */
+        probe_str(s, sizeof s, c, a2, 0);
+        if (!strstr(s, ".zts") && !strstr(s, ".ZTS")) return;
+    }
     int i = 0;
     while (i < 15 && seen[i] && seen[i] != fn) i++;
     seen[i] = fn;
-    if (count[i] >= 40) return;   /* 40 panggilan pertama per fungsi */
+    if (count[i] >= 60) return;   /* 60 panggilan pertama per fungsi */
     count[i]++;
-    uint32_t ret = c->r[0];
-    char h1[65], h2[65], h3[65];
-    probe_hex(h1, c, a1); probe_hex(h2, c, a2); probe_hex(h3, c, ret);
     RT_LOGI("TXT fn=%08x a0=%08x a1=%08x a2=%08x a3=%08x ret=%08x", fn, a0, a1, a2, a3, ret);
-    RT_LOGI("TXT  a1[%s] a2[%s] ret[%s]", h1, h2, h3);
+    if (fn == 0x81efe5a8u) {
+        RT_LOGI("TXT  path[%s]", s);
+        probe_dict(c, "kamus", a0);
+        return;
+    }
+    if (fn == 0x81248ea4u) {
+        probe_str(s, sizeof s, c, a1, 0); RT_LOGI("TXT  load arg1[%s]", s);
+        probe_str(s, sizeof s, c, a2, 0); RT_LOGI("TXT  load arg2[%s]", s);
+        probe_str(s, sizeof s, c, probe_u32(c, 0x826addf4u), 0); RT_LOGI("TXT  szDir[%s]", s);
+        probe_dict(c, "kamus", a0);
+        return;
+    }
+    if (fn == 0x81247c48u) probe_dict(c, "kamus", a0);
+    if (fn == 0x81247d0cu) {
+        probe_dict(c, "kamus0", probe_u32(c, a0));
+        probe_dict(c, "kamus1", probe_u32(c, a0 + 4));
+    }
+    RT_LOGI("TXT  kunci=%08x%08x", probe_u32(c, a1 + 4), probe_u32(c, a1));
+    probe_str(s, 64, c, ret, 1);
+    RT_LOGI("TXT  hasil[%s]", s);
 }
 
 /* ---- guest state dump ---- */

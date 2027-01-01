@@ -638,7 +638,8 @@ class FnEmitter:
 
 # Diagnostik MotoGP 14: fungsi CML_ZTextDictionary (GetString x9, Load x1) dicatat ke runtime.log.
 TEXT_PROBES = {0x81247c48, 0x81247d0c, 0x81247fd0, 0x81248aa6, 0x81248b62, 0x81248ea4,
-               0x812492da, 0x8124a102, 0x8124bb7c}
+               0x812492da, 0x8124a102, 0x8124bb7c,
+               0x81efe5a8}
 
 
 def wrap_text_probe(addr, lines):
