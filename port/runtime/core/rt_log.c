@@ -76,43 +76,112 @@ static void probe_str(char *out, size_t cap, GuestCtx *c, uint32_t a, int wide) 
     out[i] = 0;
 }
 static void probe_dict(GuestCtx *c, const char *tag, uint32_t d) {
-    RT_LOGI("TXT  %s=%08x isi=%08x jumlah=%u tabel=%08x", tag, d, probe_u32(c, d + 4),
+    RT_LOGI("P3   %s=%08x isi=%08x jumlah=%u tabel=%08x", tag, d, probe_u32(c, d + 4),
             probe_u32(c, d + 12) & 0xffffu, probe_u32(c, d + 16));
 }
-void rt_text_probe(GuestCtx *c, uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
-    static uint32_t seen[16], count[16];
-    uint32_t ret = c->r[0];
-    char s[200];
-    if (fn == 0x81efe5a8u) {   /* pembuka file: hanya yang berakhiran .zts */
+static int probe_readable(uint32_t a, uint32_t n) {
+    return probe_ok(a, n) && mem_is_committed(a) && mem_is_committed(a + n - 1);
+}
+static void probe_hex(GuestCtx *c, const char *tag, uint32_t a, uint32_t len) {
+    a &= ~3u;
+    for (uint32_t o = 0; o < len && probe_readable(a + o, 16); o += 16)
+        RT_LOGI("P3   %s %08x: %08x %08x %08x %08x", tag, a + o, probe_u32(c, a + o),
+                probe_u32(c, a + o + 4), probe_u32(c, a + o + 8), probe_u32(c, a + o + 12));
+}
+/* alamat kembali yang mungkin di stack guest (rantai pemanggil) */
+static uint32_t probe_chain(GuestCtx *c, uint32_t sp, uint32_t *out, int max) {
+    uint32_t h = 2166136261u;
+    int n = 0;
+    for (uint32_t a = sp & ~3u; a < sp + 0x1800 && n < max; a += 4) {
+        if (!probe_readable(a, 4)) break;
+        uint32_t v = probe_u32(c, a);
+        if ((v & 1) && v >= 0x81000000u && v < 0x82670000u) {
+            out[n++] = v;
+            if (n <= 6) h = (h ^ v) * 16777619u;
+        }
+    }
+    while (n < max) out[n++] = 0;
+    return h;
+}
+/* cari nilai 32-bit di data guest; hi dipakai kalau pasangan (kunci 64-bit) */
+static void probe_find(GuestCtx *c, const char *tag, uint32_t lo, uint32_t hi, int pair, uint32_t span) {
+    static const uint32_t range[2][2] = { { 0x82670000u, 0x827ee000u }, { 0x83000000u, 0x90000000u } };
+    int found = 0;
+    for (int r = 0; r < 2; r++)
+        for (uint32_t page = range[r][0]; page < range[r][1] && found < 16; page += 0x1000) {
+            if (!mem_is_committed(page)) continue;
+            for (uint32_t a = page; a < page + 0x1000 && found < 16; a += 4) {
+                uint32_t v = probe_u32(c, a);
+                if (pair ? (v != lo || probe_u32(c, a + 4) != hi) : (v < lo || v > lo + span)) continue;
+                found++;
+                RT_LOGI("P3   %s ketemu di %08x (nilai %08x)", tag, a, v);
+                probe_hex(c, tag, a - 0x30, 0x60);
+            }
+        }
+    RT_LOGI("P3   %s total=%d (maks 16)", tag, found);
+}
+static pthread_mutex_t g_probe_lock = PTHREAD_MUTEX_INITIALIZER;
+void rt_text_probe(GuestCtx *c, uint32_t fn, const uint32_t *in) {
+    static struct { uint32_t sig, count; } seen[1024];
+    static int nseen, deep;
+    uint32_t ret = c->r[0], a0 = in[0], a1 = in[1], a2 = in[2], chain[20];
+    char s[200], t[200];
+    int lookup = fn != 0x81efe5a8u && fn != 0x81248ea4u;
+    if (fn == 0x81efe5a8u) {
         probe_str(s, sizeof s, c, a2, 0);
         if (!strstr(s, ".zts") && !strstr(s, ".ZTS")) return;
     }
+    pthread_mutex_lock(&g_probe_lock);
+    uint32_t lo = lookup ? probe_u32(c, a1) : 0, hi = lookup ? probe_u32(c, a1 + 4) : 0;
+    uint32_t sig = probe_chain(c, in[13], chain, 20);
+    sig = (((sig ^ fn) * 16777619u ^ lo) * 16777619u ^ hi) * 16777619u;
+    if (!lookup) sig ^= a1 + a2;
     int i = 0;
-    while (i < 15 && seen[i] && seen[i] != fn) i++;
-    seen[i] = fn;
-    if (count[i] >= 60) return;   /* 60 panggilan pertama per fungsi */
-    count[i]++;
-    RT_LOGI("TXT fn=%08x a0=%08x a1=%08x a2=%08x a3=%08x ret=%08x", fn, a0, a1, a2, a3, ret);
+    while (i < nseen && seen[i].sig != sig) i++;
+    if (i == nseen) {
+        if (nseen == 1024) goto done;
+        seen[nseen++].sig = sig;
+    }
+    uint32_t n = ++seen[i].count;
+    if (n & (n - 1)) goto done;   /* catat panggilan ke-1, 2, 4, 8, ... */
+    RT_LOGI("P3 #%d ke=%u fn=%08x r0=%08x r1=%08x r2=%08x r3=%08x ret=%08x lr=%08x sp=%08x",
+            i, n, fn, a0, a1, a2, in[3], ret, in[14], in[13]);
     if (fn == 0x81efe5a8u) {
-        RT_LOGI("TXT  path[%s]", s);
-        probe_dict(c, "kamus", a0);
-        return;
+        RT_LOGI("P3   path[%s]", s);
+    } else if (fn == 0x81248ea4u) {
+        probe_str(s, sizeof s, c, a1, 0);
+        probe_str(t, sizeof t, c, a2, 0);
+        RT_LOGI("P3   load[%s][%s]", s, t);
+    } else {
+        probe_str(s, 96, c, ret, 1);
+        RT_LOGI("P3   kunci=%08x%08x hasil[%s]", hi, lo, s);
     }
-    if (fn == 0x81248ea4u) {
-        probe_str(s, sizeof s, c, a1, 0); RT_LOGI("TXT  load arg1[%s]", s);
-        probe_str(s, sizeof s, c, a2, 0); RT_LOGI("TXT  load arg2[%s]", s);
-        probe_str(s, sizeof s, c, probe_u32(c, 0x826addf4u), 0); RT_LOGI("TXT  szDir[%s]", s);
-        probe_dict(c, "kamus", a0);
-        return;
+    if (n != 1) goto done;
+    for (int k = 0; k < 20; k += 5)
+        RT_LOGI("P3   stack %08x %08x %08x %08x %08x", chain[k], chain[k + 1], chain[k + 2], chain[k + 3], chain[k + 4]);
+    int target = lookup && ((hi == 0xdc99c2bdu && lo == 0x9894aaf4u) || (hi == 0x33ff64f1u && lo == 0x32c2b49du));
+    if (target && deep < 12) {
+        deep++;
+        /* register: sebagian bisa basi karena hasil translasi menyimpannya di variabel lokal */
+        RT_LOGI("P3   r4-r11 %08x %08x %08x %08x %08x %08x %08x %08x", in[4], in[5], in[6], in[7], in[8], in[9], in[10], in[11]);
+        probe_hex(c, "kunci@", a1 - 0x80, 0x100);
+        for (int k = 4; k <= 11; k++)
+            if (in[k] >= 0x83000000u) probe_hex(c, "obj", in[k], 0x60);
+        probe_hex(c, "stk", in[13], 0x100);
+        if (deep <= 5) probe_find(c, "induk", a1 - 0x200, 0, 0, 0x200);
+        if (deep == 1 || deep == 6) {
+            probe_find(c, "nilai-kunci", lo, hi, 1, 0);
+            if (fn == 0x81247d0cu) {
+                uint32_t d0 = probe_u32(c, a0), d1 = probe_u32(c, a0 + 4);
+                probe_dict(c, "kamus0", d0);
+                probe_dict(c, "kamus1", d1);
+                probe_hex(c, "kamus1-obj", d1, 0x60);
+                probe_hex(c, "kamus1-tabel", probe_u32(c, d1 + 16), 0x80);
+            }
+        }
     }
-    if (fn == 0x81247c48u) probe_dict(c, "kamus", a0);
-    if (fn == 0x81247d0cu) {
-        probe_dict(c, "kamus0", probe_u32(c, a0));
-        probe_dict(c, "kamus1", probe_u32(c, a0 + 4));
-    }
-    RT_LOGI("TXT  kunci=%08x%08x", probe_u32(c, a1 + 4), probe_u32(c, a1));
-    probe_str(s, 64, c, ret, 1);
-    RT_LOGI("TXT  hasil[%s]", s);
+done:
+    pthread_mutex_unlock(&g_probe_lock);
 }
 
 /* ---- guest state dump ---- */

@@ -9,6 +9,7 @@ import android.provider.Settings;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
 
 public class MainActivity extends Activity {
@@ -28,7 +29,23 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                         Uri.parse("package:" + getPackageName())));
             } else {
-                startActivity(new Intent(this, GameActivity.class));
+                go.setEnabled(false);
+                status.setText("Menyiapkan teks menu...");
+                new Thread(() -> {
+                    String r;
+                    try {
+                        r = TextPatch.apply(new File(DIR, "ux0/app/PCSB00316/MENU.PSARC"));
+                    } catch (Throwable t) {
+                        r = "gagal: " + t;
+                    }
+                    String msg = "Teks menu: " + r;
+                    android.util.Log.i("MotoGP14", msg);
+                    runOnUiThread(() -> {
+                        go.setEnabled(true);
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                        startActivity(new Intent(this, GameActivity.class));
+                    });
+                }).start();
             }
         });
         v.addView(status);

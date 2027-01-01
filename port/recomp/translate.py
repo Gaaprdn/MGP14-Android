@@ -650,10 +650,11 @@ def wrap_text_probe(addr, lines):
     print('text probe: %s' % name)
     return ['static void %s_body(GuestCtx *c) {' % name] + lines[1:] + [
         head,
-        '    extern void rt_text_probe(GuestCtx *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);',
-        '    uint32_t a0 = c->r[0], a1 = c->r[1], a2 = c->r[2], a3 = c->r[3];',
+        '    extern void rt_text_probe(GuestCtx *, uint32_t, const uint32_t *);',
+        '    uint32_t in[16];',
+        '    for (int i = 0; i < 16; i++) in[i] = c->r[i];',
         '    %s_body(c);' % name,
-        '    rt_text_probe(c, 0x%08xu, a0, a1, a2, a3);' % addr,
+        '    rt_text_probe(c, 0x%08xu, in);' % addr,
         '}']
 
 
