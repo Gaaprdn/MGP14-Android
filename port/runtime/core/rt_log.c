@@ -143,6 +143,16 @@ void rt_text_probe(GuestCtx *c, uint32_t fn, const uint32_t *in) {
         seen[nseen++].sig = sig;
     }
     uint32_t n = ++seen[i].count;
+    /* DIAGNOSTIC v7 (empty menu list): GR_LIST_LOG=1 logs every text lookup, without thinning, once the Rider Customization title was looked up. */
+    if (lookup) {
+        static int on = -1, armed, lines;
+        if (on < 0) { const char *e = getenv("GR_LIST_LOG"); on = e && *e == '1'; if (on) RT_LOGI("diag v7: GR_LIST_LOG=1"); }
+        if (on && lines < 3000) {
+            char r[96]; probe_str(r, sizeof r, c, ret, 1);
+            if (!strcmp(r, "RIDER CUSTOMIZATION") || !strcmp(r, "Rider Customization")) armed = 1;
+            if (armed) { lines++; RT_LOGI("list: kunci=%08x%08x fn=%08x obj=%08x lr=%08x hasil[%s]", hi, lo, fn, a0, in[14], r); }
+        }
+    }
     if (n & (n - 1)) goto done;   /* catat panggilan ke-1, 2, 4, 8, ... */
     RT_LOGI("P3 #%d ke=%u fn=%08x r0=%08x r1=%08x r2=%08x r3=%08x ret=%08x lr=%08x sp=%08x",
             i, n, fn, a0, a1, a2, in[3], ret, in[14], in[13]);

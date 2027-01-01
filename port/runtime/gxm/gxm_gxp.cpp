@@ -198,7 +198,8 @@ Program *gxp_register(uint32_t guest_addr) {
     std::vector<uint8_t> spv; GXM_LOGD("loading %s.spv", path.c_str());
     if (read_file(path + ".spv", spv) && spirv_header_ok(spv)) {
         std::vector<uint8_t> meta;
-        if (pr->fragment && read_file(path + ".json", meta)
+        const char *nn = getenv("GXM_NO_NANFIX");
+        if (pr->fragment && !(nn && *nn == '1') && read_file(path + ".json", meta)
                 && std::string((const char *)meta.data(), meta.size()).find("g_VehicleLightingMasksTextureSampler") != std::string::npos) {
             const int fixed = spirv_fix_nan(spv);
             GXM_LOGI("nan-fix: shader %s, %d operasi", name, fixed);

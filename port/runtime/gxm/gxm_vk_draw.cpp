@@ -1105,11 +1105,18 @@ static VkPipeline get_pipeline(Ctx &c, uint32_t prim, bool fp_on, bool fetch, bo
     VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO }; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable = has_depth ? VK_TRUE : VK_FALSE; ds.depthWriteEnable = dwrite ? VK_TRUE : VK_FALSE; ds.depthCompareOp = cop(dfunc);
-    if (has_depth && S.has_stencil) {
+    /* DIAGNOSTIC v7 (empty menu list): GXM_NO_STENCIL=1 in gr_env.txt turns the stencil test off. */
+    static const bool no_stencil = [] { const char *e = getenv("GXM_NO_STENCIL"); const bool off = e && *e == '1'; GXM_LOGI("diag v7: stencil test %s", off ? "OFF" : "ON"); return off; }();
+    if (has_depth && S.has_stencil && !no_stencil) {
         ds.stencilTestEnable = VK_TRUE;
         VkStencilOpState so{}; so.failOp = sop(st.fail); so.depthFailOp = sop(st.zfail); so.passOp = sop(st.zpass); so.compareOp = cop((st.func >> 25) & 7);
         ds.front = ds.back = so;
     }
+    static const bool no_depth = [] { const bool on = env_flag("GXM_NO_DEPTH", false); if (on) GXM_LOGI("diag v7: GXM_NO_DEPTH=1"); return on; }();
+    static const bool no_cull = [] { const bool on = env_flag("GXM_NO_CULL", false); if (on) GXM_LOGI("diag v7: GXM_NO_CULL=1"); return on; }();
+    static const bool no_blend = [] { const bool on = env_flag("GXM_NO_BLEND", false); if (on) GXM_LOGI("diag v7: GXM_NO_BLEND=1"); return on; }();
+    if (no_depth) { ds.depthTestEnable = VK_FALSE; ds.depthWriteEnable = VK_FALSE; }
+    if (no_cull) rs.cullMode = VK_CULL_MODE_NONE;
     VkPipelineColorBlendAttachmentState ba{}; ba.colorWriteMask = vk_mask;
     if (dsb) {
         ba.blendEnable = VK_TRUE;
@@ -1117,7 +1124,7 @@ static VkPipeline get_pipeline(Ctx &c, uint32_t prim, bool fp_on, bool fetch, bo
         ba.dstColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR;
         ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC1_ALPHA;
         ba.colorBlendOp = ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    } else if (blend_on) {
+    } else if (blend_on && !no_blend) {
         ba.blendEnable = VK_TRUE;
         bool cf = bl.color_func != 0, af = bl.alpha_func != 0;
         ba.srcColorBlendFactor = cf ? bf(bl.color_src) : VK_BLEND_FACTOR_ONE; ba.dstColorBlendFactor = cf ? bf(bl.color_dst) : VK_BLEND_FACTOR_ZERO; ba.colorBlendOp = cf ? bo(bl.color_func) : VK_BLEND_OP_ADD;
@@ -1475,6 +1482,8 @@ static void dbg_quad_and_scene(Ctx &c, VertexProgram *vp, FragmentProgram *fp, u
 struct ComposeFix {
     Ctx *c = nullptr; uint32_t saved[4] = {0}; FragmentProgram copy; FragmentProgram *orig = nullptr;
     FragmentProgram *apply(Ctx &ctx, FragmentProgram *fp, uint32_t count, uint32_t tgt) {
+    static const bool no_fix = [] { const bool on = env_flag("GXM_NO_COMPOSEFIX", false); if (on) GXM_LOGI("diag v7: GXM_NO_COMPOSEFIX=1"); return on; }();
+        if (no_fix) return fp;
         if (!ctx.fp_enable || count != 4 || fp->prog->hash != 0x29e61678fa6ad3a5ull || !ctx.ftex_set[0] || !ctx.ub[1][14]) return fp;
         TexInfo t{}; tex_parse(ctx.ftex[0], t); if (t.data) return fp;
         float col[4]; memcpy(col, H(ctx.ub[1][14]), sizeof col);
@@ -1709,6 +1718,8 @@ static int vk_draw_impl(Ctx &c, uint32_t prim, uint32_t idxfmt, uint32_t index_d
             x1 = std::min<int32_t>(x1, (int32_t)S.col->w); y0 = std::max<int32_t>(y0, scr.offset.y); y1 = std::min<int32_t>(y1, std::min<int32_t>((int32_t)S.col->h, scr.offset.y + (int32_t)scr.extent.height));
             scr.offset = { x0, y0 }; scr.extent = { (uint32_t)std::max(0, x1 - x0), (uint32_t)std::max(0, y1 - y0) };
         } else if (c.rc_mode == GXM_REGION_ALL) scr.extent = { 0, 0 };
+    static const bool no_scissor = [] { const bool on = env_flag("GXM_NO_SCISSOR", false); if (on) GXM_LOGI("diag v7: GXM_NO_SCISSOR=1"); return on; }();
+        if (no_scissor) { scr.offset = { 0, 0 }; scr.extent = { S.col->w, S.col->h }; }
         if (!S.sc_valid || memcmp(&S.sc, &scr, sizeof scr) != 0) { vkCmdSetScissor(cb, 0, 1, &scr); S.sc = scr; S.sc_valid = true; }
         {   /* region written by this draw: scissor intersected with the viewport rectangle */
             int32_t vx0 = (int32_t)std::min(vpt.x, vpt.x + vpt.width), vx1 = (int32_t)ceilf(std::max(vpt.x, vpt.x + vpt.width)), vy0 = (int32_t)std::min(vpt.y, vpt.y + vpt.height), vy1 = (int32_t)ceilf(std::max(vpt.y, vpt.y + vpt.height));
@@ -1718,6 +1729,7 @@ static int vk_draw_impl(Ctx &c, uint32_t prim, uint32_t idxfmt, uint32_t index_d
         float bc = (float)c.bias_units, bs = (float)c.bias_factor;
         if (S.bias_c != bc || S.bias_s != bs) { vkCmdSetDepthBias(cb, bc, 0.0f, bs); S.bias_c = bc; S.bias_s = bs; }
         if (S.has_stencil) {
+            TRACE("stencil: scene %llu func=0x%x fail=%u zfail=%u zpass=%u ref=%u cmask=0x%x wmask=0x%x idx=%u", (unsigned long long)S.scene_id, c.stencil.func, c.stencil.fail, c.stencil.zfail, c.stencil.zpass, c.stencil.ref, c.stencil.cmask, c.stencil.wmask, count);
             if (S.st_ref != c.stencil.ref) { vkCmdSetStencilReference(cb, VK_STENCIL_FRONT_AND_BACK, c.stencil.ref); S.st_ref = c.stencil.ref; }
             if (S.st_cm != c.stencil.cmask) { vkCmdSetStencilCompareMask(cb, VK_STENCIL_FRONT_AND_BACK, c.stencil.cmask); S.st_cm = c.stencil.cmask; }
             if (S.st_wm != c.stencil.wmask) { vkCmdSetStencilWriteMask(cb, VK_STENCIL_FRONT_AND_BACK, c.stencil.wmask); S.st_wm = c.stencil.wmask; }
